@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent as ReactClipboardEvent, type FormEvent, type PointerEvent, type RefObject } from 'react'
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent as ReactClipboardEvent, type FormEvent, type PointerEvent, type RefObject } from 'react'
 import type { Channel, LoreEvent, Vod } from '../../shared/types/api'
 import { attachManualEventImage, fetchChannelVods, fetchVodEvents, loadChannels, loadEvents, loadVods, saveChannels, saveEvents, saveVods, uploadManualEventImage } from './services/api'
 import './App.css'
@@ -311,6 +311,7 @@ function App() {
     | null
   >(null)
   const eventDialogRef = useRef<HTMLDialogElement>(null)
+  const descriptionInputRef = useRef<HTMLTextAreaElement>(null)
   const [descriptionDraft, setDescriptionDraft] = useState('')
   const [datetimeDraft, setDatetimeDraft] = useState<string | null>(null)
   const resizeStartX = useRef<number | null>(null)
@@ -326,6 +327,10 @@ function App() {
   const eventsLoading = Boolean(projectDirectory) && loadedEventsDirectory !== projectDirectory && !eventsLoadError
   const eventWriteInProgress = eventSaving || Boolean(extractingVideoID)
   const eventWritesDisabled = eventWriteInProgress || eventsLoading || Boolean(eventsLoadError) || !projectDirectory
+  const vodsById = useMemo(() => new Map(vods.map((vod) => [vod.videoID, vod])), [vods])
+  const vodIdsWithEvents = useMemo(() => new Set(
+    events.flatMap((event) => event.sourceType === 'VOD' && event.vodId ? [event.vodId] : []),
+  ), [events])
 
   useEffect(() => {
     eventsRef.current = events
@@ -644,7 +649,7 @@ function App() {
   const submitEventDialog = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     if (!eventDialog) return
-    const description = descriptionDraft.trim()
+    const description = descriptionInputRef.current?.value.trim() ?? ''
     if ((eventDialog.mode === 'add' || eventDialog.mode === 'edit') && !description) {
       setEventSaveError('Enter an event description.')
       return
@@ -889,7 +894,7 @@ function App() {
   }
 
   const renderEventCard = (event: LoreEvent, placeholder = false) => {
-    const vod = event.vodId ? vods.find((candidate) => candidate.videoID === event.vodId) : undefined
+    const vod = event.vodId ? vodsById.get(event.vodId) : undefined
     const span = getEventSpan(event)
     const displayedSpan = span
     const durationLabel = getEventDurationLabel(event)
@@ -1162,7 +1167,7 @@ function App() {
                       </button>
                     )}
                   </div>
-                  {events.some((event) => event.sourceType === 'VOD' && event.vodId === vod.videoID) && (
+                  {vodIdsWithEvents.has(vod.videoID) && (
                     <span
                       className="vod-card-event-dot"
                       style={{ backgroundColor: getVodColor(vod.videoID) }}
@@ -1419,10 +1424,10 @@ function App() {
                 <label htmlFor="event-description">Description</label>
                 <textarea
                   id="event-description"
+                  ref={descriptionInputRef}
                   rows={5}
-                  value={descriptionDraft}
+                  defaultValue={descriptionDraft}
                   disabled={eventSaving}
-                  onChange={(event) => setDescriptionDraft(event.target.value)}
                   onPaste={eventDialog.mode === 'add' || editedEvent?.sourceType === 'manual'
                     ? (pasteEvent) => void pasteImageToEvent(pasteEvent)
                     : undefined}

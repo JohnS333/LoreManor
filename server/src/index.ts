@@ -2,6 +2,7 @@ import cors from 'cors'
 import express from 'express'
 import { eventsRouter } from './routes/events.js'
 import { healthRouter } from './routes/health.js'
+import { mediaRouter } from './routes/media.js'
 import { persistenceRouter } from './routes/persistence.js'
 
 const app = express()
@@ -11,6 +12,7 @@ app.use(cors())
 app.use(express.json())
 app.use('/api', healthRouter)
 app.use('/api', eventsRouter)
+app.use('/api', mediaRouter)
 app.use('/api', persistenceRouter)
 
 app.use((error: unknown, _request: express.Request, response: express.Response, _next: express.NextFunction) => {

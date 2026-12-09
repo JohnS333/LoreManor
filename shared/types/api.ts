@@ -29,6 +29,7 @@ export type LoreEvent = {
   starttime: string
   endtime: string
   description: string
+  filepath?: string
   shortsViable: boolean | null
   allocatedTracks: AllocationTrack[]
   projectAllocations: string[]

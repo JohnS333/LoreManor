@@ -866,6 +866,37 @@ button:focus-visible {
   touch-action: none;
 }
 
+.event-card.manual-event:focus-visible {
+  outline: 2px solid var(--gold-bright);
+  outline-offset: 2px;
+}
+
+.event-card-media {
+  margin-top: 8px;
+}
+
+.event-card-image-preview {
+  display: block;
+  width: min(100%, 360px);
+  max-height: 240px;
+  border: 1px solid var(--line-warm);
+  border-radius: 5px;
+  object-fit: contain;
+  background: var(--night);
+}
+
+.event-media-link {
+  color: var(--gold-bright);
+  font-size: 11px;
+}
+
+.event-card-paste-hint {
+  margin: 5px 0 0;
+  color: var(--faint);
+  font-size: 10px;
+  text-shadow: none;
+}
+
 .event-card.manual-event:active,
 .event-card.dragging-preview {
   cursor: grabbing;

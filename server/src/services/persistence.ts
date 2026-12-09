@@ -51,6 +51,9 @@ const isLoreEvent = (value: unknown): value is LoreEvent =>
   typeof value.starttime === 'string' &&
   typeof value.endtime === 'string' &&
   typeof value.description === 'string' &&
+  (value.filepath === undefined ||
+    (value.sourceType === 'manual' && typeof value.filepath === 'string' &&
+      (value.filepath === '' || path.win32.isAbsolute(value.filepath)))) &&
   (typeof value.shortsViable === 'boolean' || value.shortsViable === null) &&
   isStringArray(value.allocatedTracks) &&
   isStringArray(value.projectAllocations)

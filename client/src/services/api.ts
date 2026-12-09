@@ -2,6 +2,7 @@ import type {
   ApiHealth,
   FetchChannelVodsResponse,
   FetchVodEventsResponse,
+  LoreEvent,
   PersistedData,
   PersistenceCollection,
   SavePersistenceRequest,
@@ -120,6 +121,47 @@ export async function savePersistenceCollection<K extends PersistenceCollection>
   }
 
   return response.json() as Promise<SavePersistenceResponse>
+}
+
+export async function attachManualEventImage(
+  projectDirectory: string,
+  eventID: string,
+  image: Blob,
+): Promise<{ filepath: string; events: LoreEvent[] }> {
+  const query = new URLSearchParams({ projectDirectory, eventID })
+  const response = await fetch(`/api/media/manual-event-image?${query}`, {
+    method: 'POST',
+    headers: { 'Content-Type': image.type },
+    body: image,
+  })
+
+  if (!response.ok) {
+    const result = await response.json().catch(() => null) as { error?: unknown } | null
+    const message = typeof result?.error === 'string' ? result.error : `API request failed with status ${response.status}`
+    throw new Error(message)
+  }
+
+  return response.json() as Promise<{ filepath: string; events: LoreEvent[] }>
+}
+
+export async function uploadManualEventImage(
+  projectDirectory: string,
+  image: Blob,
+): Promise<{ filepath: string }> {
+  const query = new URLSearchParams({ projectDirectory })
+  const response = await fetch(`/api/media/manual-event-image?${query}`, {
+    method: 'POST',
+    headers: { 'Content-Type': image.type },
+    body: image,
+  })
+
+  if (!response.ok) {
+    const result = await response.json().catch(() => null) as { error?: unknown } | null
+    const message = typeof result?.error === 'string' ? result.error : `API request failed with status ${response.status}`
+    throw new Error(message)
+  }
+
+  return response.json() as Promise<{ filepath: string }>
 }
 
 export const saveChannels = (projectDirectory: string, data: PersistedData['channels']) =>

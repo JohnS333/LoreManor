@@ -35,6 +35,9 @@ client and server share the definitions in [shared/types/api.ts](shared/types/ap
 - `starttime` (`string`) — Start offset within the VOD in `HH:MM:SS.mmm` for extracted events. Manual events use an empty string.
 - `endtime` (`string`) — End offset within the VOD in `HH:MM:SS.mmm` for extracted events. Manual events use an empty string.
 - `description` (`string`) — Text describing what happened.
+- `filepath` (`string`, optional) — Absolute Windows path to media attached to
+  a manual event. Pasted images are saved under `media/manual-events/` in the
+  project directory.
 - `shortsViable` (`boolean` or `null`) — Suitability for a short-form clip, or `null` when unset.
 - `allocatedTracks` (`string[]`) — Allocation track names such as `Story` and `Devlog`.
 - `projectAllocations` (`string[]`) — Associated video project IDs (`projectID`).
@@ -149,6 +152,12 @@ requests to Express on port `3001`.
   event's datetime to the midpoint of its new neighbors.
   Use **Edit** on a manual event to set its date and time directly in local time.
   Saving moves the event to its new chronological position.
+- Manual events can link to an image or video by its absolute Windows filepath.
+  Images preview on the event card. Paste an image onto a manual event card to
+  attach it immediately, or paste it into the Media filepath or Description
+  field in the Add/Edit manual event dialog; saving the dialog links it to that
+  event. Pasted images are saved under the project's `media/manual-events/`
+  directory.
 - The Events track contains two side-by-side allocation lanes: **Devlog** on
   the left and **Story** on the right. Events belong to at least one lane;
   events with no Story or Devlog allocation default to Devlog.

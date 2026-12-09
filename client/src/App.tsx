@@ -1,6 +1,6 @@
-import { Fragment, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type PointerEvent, type RefObject } from 'react'
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent as ReactClipboardEvent, type FormEvent, type PointerEvent, type RefObject } from 'react'
 import type { Channel, LoreEvent, Vod } from '../../shared/types/api'
-import { fetchChannelVods, fetchVodEvents, loadChannels, loadEvents, loadVods, saveChannels, saveEvents, saveVods } from './services/api'
+import { attachManualEventImage, fetchChannelVods, fetchVodEvents, loadChannels, loadEvents, loadVods, saveChannels, saveEvents, saveVods, uploadManualEventImage } from './services/api'
 import './App.css'
 
 const PROJECT_DIRECTORY_STORAGE_KEY = 'loreManor.projectDirectory'
@@ -66,6 +66,18 @@ const getTimestampedVideoUrl = (videoURL: string, timestamp: string) => {
     return videoURL
   }
 }
+
+const getMediaKind = (filepath: string) => {
+  if (/\.(apng|avif|bmp|gif|jpe?g|png|webp)$/i.test(filepath)) return 'image'
+  if (/\.(avi|m4v|mkv|mov|mp4|ogv|webm)$/i.test(filepath)) return 'video'
+  return null
+}
+
+const isAbsoluteWindowsMediaPath = (filepath: string) =>
+  /^[a-zA-Z]:[\\/]/.test(filepath) || /^\\\\[^\\]+\\[^\\]+/.test(filepath)
+
+const getMediaUrl = (filepath: string, projectDirectory: string) =>
+  `/api/media/file?${new URLSearchParams({ filepath, projectDirectory })}`
 
 const getEventDurationLabel = (event: LoreEvent) => {
   const startSeconds = parseTimestampSeconds(event.starttime)
@@ -291,6 +303,7 @@ function App() {
   const [eventExtractionNotice, setEventExtractionNotice] = useState('')
   const [eventSaving, setEventSaving] = useState(false)
   const [eventSaveError, setEventSaveError] = useState('')
+  const [filepathDraft, setFilepathDraft] = useState('')
   const [eventDialog, setEventDialog] = useState<
     | { mode: 'add'; datetime: string }
     | { mode: 'edit' | 'delete'; eventID: string }
@@ -600,12 +613,14 @@ function App() {
     if (eventWritesDisabled) return
     setEventSaveError('')
     setDescriptionDraft('')
+    setFilepathDraft('')
     setEventDialog({ mode: 'add', datetime: computeInsertionDatetime(above, below) })
   }
 
   const openEventDialog = (mode: 'edit' | 'delete', event: LoreEvent) => {
     setEventSaveError('')
     setDescriptionDraft(event.description)
+    setFilepathDraft(event.filepath ?? '')
     setDatetimeDraft(null)
     setEventDialog({ mode, eventID: event.eventID })
   }
@@ -632,6 +647,16 @@ function App() {
     const description = descriptionDraft.trim()
     if ((eventDialog.mode === 'add' || eventDialog.mode === 'edit') && !description) {
       setEventSaveError('Enter an event description.')
+      return
+    }
+    const savesManualEvent = eventDialog.mode === 'add' || editedEvent?.sourceType === 'manual'
+    const filepath = filepathDraft.trim()
+    if (savesManualEvent && filepath && !isAbsoluteWindowsMediaPath(filepath)) {
+      setEventSaveError('Enter an absolute Windows filepath for the media attachment.')
+      return
+    }
+    if (savesManualEvent && filepath && !getMediaKind(filepath)) {
+      setEventSaveError('Choose an image or video file.')
       return
     }
     let updatedDatetime: string | undefined
@@ -677,6 +702,7 @@ function App() {
           starttime: '',
           endtime: '',
           description,
+          ...(filepath ? { filepath } : {}),
           shortsViable: null,
           allocatedTracks: ['Devlog'],
           projectAllocations: [],
@@ -685,7 +711,12 @@ function App() {
       : eventDialog.mode === 'delete'
         ? events.filter(({ eventID }) => eventID !== eventDialog.eventID)
         : events.map((item) => item.eventID === eventDialog.eventID
-          ? { ...item, description, datetime: updatedDatetime ?? item.datetime }
+          ? {
+            ...item,
+            description,
+            datetime: updatedDatetime ?? item.datetime,
+            ...(item.sourceType === 'manual' ? { filepath: filepath || undefined } : {}),
+          }
           : item)
     if (await saveEventChanges(updatedDatetime ? sortEventsNewestFirst(updatedEvents) : updatedEvents)) {
       eventDialogRef.current?.close()
@@ -824,6 +855,39 @@ function App() {
     )
   }
 
+  const pasteImageToEvent = async (
+    pasteEvent: ReactClipboardEvent<HTMLElement>,
+    event?: LoreEvent,
+  ) => {
+    const clipboardItems = Array.from(pasteEvent.clipboardData.items)
+    const imageFile = clipboardItems.find((item) => item.type.startsWith('image/'))?.getAsFile() ??
+      Array.from(pasteEvent.clipboardData.files).find((file) => file.type.startsWith('image/'))
+    if (!imageFile) return
+
+    pasteEvent.preventDefault()
+    if (eventWritesDisabled) {
+      setEventSaveError('Wait for event changes to finish saving before pasting an image.')
+      return
+    }
+
+    setEventSaving(true)
+    setEventSaveError('')
+    try {
+      if (event) {
+        const result = await attachManualEventImage(projectDirectory, event.eventID, imageFile)
+        eventsRef.current = result.events
+        setEvents(result.events)
+      } else {
+        const result = await uploadManualEventImage(projectDirectory, imageFile)
+        setFilepathDraft(result.filepath)
+      }
+    } catch (error) {
+      setEventSaveError(error instanceof Error ? error.message : 'Unable to save the pasted image.')
+    } finally {
+      setEventSaving(false)
+    }
+  }
+
   const renderEventCard = (event: LoreEvent, placeholder = false) => {
     const vod = event.vodId ? vods.find((candidate) => candidate.videoID === event.vodId) : undefined
     const span = getEventSpan(event)
@@ -837,7 +901,13 @@ function App() {
         data-connector-event={placeholder ? undefined : event.eventID}
         aria-hidden={placeholder || undefined}
         className={`event-card allocated-event${placeholder ? ' event-card-placeholder' : ''}${isManual ? ' manual-event' : ''}${isDragging ? ' dragging-preview' : ''}`}
+        tabIndex={placeholder || !isManual ? undefined : 0}
         onPointerDown={placeholder || !isManual ? undefined : (pointer) => startEventDrag(pointer, event)}
+        onClick={placeholder || !isManual ? undefined : (click) => {
+          if ((click.target as HTMLElement).closest('button, a, input, textarea, select, video, .event-resize-handle')) return
+          click.currentTarget.focus()
+        }}
+        onPaste={placeholder || !isManual ? undefined : (pasteEvent) => void pasteImageToEvent(pasteEvent, event)}
         style={{
           ...(event.sourceType === 'VOD' && event.vodId ? { borderLeft: `4px solid ${getVodColor(event.vodId)}` } : {}),
           ...(vod?.thumbnailURL ? {
@@ -846,6 +916,30 @@ function App() {
         }}
       >
         <span>{event.description}</span>
+        {event.filepath && (
+          <div className="event-card-media">
+            {getMediaKind(event.filepath) === 'image' ? (
+              <img
+                className="event-card-image-preview"
+                src={getMediaUrl(event.filepath, projectDirectory)}
+                alt="Attached event image"
+                loading="lazy"
+                draggable={false}
+              />
+            ) : getMediaKind(event.filepath) === 'video' ? (
+              <a className="event-media-link" href={getMediaUrl(event.filepath, projectDirectory)} target="_blank" rel="noreferrer">
+                Open attached video
+              </a>
+            ) : (
+              <span className="field-error">Unsupported media filepath.</span>
+            )}
+          </div>
+        )}
+        {isManual && !placeholder && (
+          <p className="event-card-paste-hint">
+            Focus this card and paste an image to attach or replace media.
+          </p>
+        )}
         <div className="event-card-meta">
           <time className="event-card-datetime" dateTime={event.datetime ?? undefined}>
             {getEventDateTimeLabel(event)}
@@ -1305,6 +1399,23 @@ function App() {
                     />
                   </>
                 )}
+                {(eventDialog.mode === 'add' || editedEvent?.sourceType === 'manual') && (
+                  <>
+                    <label htmlFor="event-filepath">Media filepath (optional)</label>
+                    <input
+                      id="event-filepath"
+                      type="text"
+                      value={filepathDraft}
+                      placeholder="C:\path\to\image.png"
+                      disabled={eventSaving}
+                      onChange={(event) => setFilepathDraft(event.target.value)}
+                      onPaste={(pasteEvent) => void pasteImageToEvent(pasteEvent)}
+                    />
+                    <p className="field-description">
+                      Paste an image here, in the description, or onto the event card to save it in this project.
+                    </p>
+                  </>
+                )}
                 <label htmlFor="event-description">Description</label>
                 <textarea
                   id="event-description"
@@ -1312,6 +1423,9 @@ function App() {
                   value={descriptionDraft}
                   disabled={eventSaving}
                   onChange={(event) => setDescriptionDraft(event.target.value)}
+                  onPaste={eventDialog.mode === 'add' || editedEvent?.sourceType === 'manual'
+                    ? (pasteEvent) => void pasteImageToEvent(pasteEvent)
+                    : undefined}
                   required
                 />
               </>

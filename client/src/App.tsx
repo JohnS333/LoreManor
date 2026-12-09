@@ -1068,6 +1068,13 @@ function App() {
                       </button>
                     )}
                   </div>
+                  {events.some((event) => event.sourceType === 'VOD' && event.vodId === vod.videoID) && (
+                    <span
+                      className="vod-card-event-dot"
+                      style={{ backgroundColor: getVodColor(vod.videoID) }}
+                      aria-hidden="true"
+                    />
+                  )}
                 </article>
               ))
             )}

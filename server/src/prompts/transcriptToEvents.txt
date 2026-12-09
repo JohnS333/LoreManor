@@ -56,6 +56,8 @@ Prioritize comprehensive coverage of meaningful events over aggressive filtering
 10. Timestamp ranges may overlap when genuinely distinct events occur simultaneously or share necessary context.
 11. Do not create duplicate events describing the same occurrence.
 12. Do not impose a maximum number of events. Extract as many events as the transcript warrants.
+13. All events must be 30 seconds or longer in duration, unless the event is exceptionally noteworthy and cannot be reasonably extended without introducing unrelated content. Two short 'noteworthy' segments one after another should be combined into one event
+14. After your initial timestamping, add a 5-second buffer to the start and end of each event, unless doing so would overlap with another event or include unrelated content.
 
 # Description Rules
 

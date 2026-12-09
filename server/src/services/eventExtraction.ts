@@ -8,9 +8,10 @@ import { loadCollection, saveCollection, validateProjectDirectory } from './pers
 const YOUTUBE_VIDEO_ID_PATTERN = /^[A-Za-z0-9_-]{11}$/
 const EVENT_TIMESTAMP_PATTERN = /^(\d{2,}):([0-5]\d):([0-5]\d)\.(\d{3})$/
 const PROMPT_PATH = fileURLToPath(new URL('../prompts/transcriptToEvents.txt', import.meta.url))
-// Flash-Lite is intended for high-throughput work and is more cost-effective
-// for deterministic transcript-to-JSON extraction than the larger Flash model.
-const GEMINI_MODEL = 'gemini-3.5-flash-lite'
+const GEMINI_MODEL = 'gemini-3.8-flash'
+const GEMINI_SERVICE_TIER = 'flex'
+const GEMINI_MAX_ATTEMPTS = 3
+const GEMINI_TIMEOUT_MS = 900_000
 
 type EventLogger = (message: string) => void
 
@@ -25,6 +26,16 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 
 const isNodeError = (error: unknown): error is NodeJS.ErrnoException =>
   error instanceof Error && 'code' in error
+
+const getYtDlpCookieConfig = () => {
+  const cookiesFile = process.env.YTDLP_COOKIES_FILE?.trim()
+  if (cookiesFile) return { args: ['--cookies', cookiesFile], source: 'cookies file' }
+
+  const browser = process.env.YTDLP_COOKIES_FROM_BROWSER?.trim()
+  if (browser) return { args: ['--cookies-from-browser', browser], source: 'browser' }
+
+  return { args: [], source: 'none' }
+}
 
 export class EventExtractionValidationError extends Error {}
 
@@ -76,10 +87,20 @@ const validateVod = (value: unknown): Vod => {
 
 const getVideoUrl = (vod: Vod) => vod.videoURL
 
-const runYtDlp = (videoURL: string, outputTemplate: string) => new Promise<void>((resolve, reject) => {
+const runYtDlp = (
+  videoURL: string,
+  outputTemplate: string,
+  log: EventLogger,
+) => new Promise<void>((resolve, reject) => {
+  const cookieConfig = getYtDlpCookieConfig()
+  log(cookieConfig.source === 'none'
+    ? 'No yt-dlp cookie source configured.'
+    : `Using yt-dlp cookies from configured ${cookieConfig.source}.`)
+
   const child = spawn(
     'yt-dlp',
     [
+      ...cookieConfig.args,
       '--write-subs',
       '--write-auto-subs',
       '--sub-langs',
@@ -127,7 +148,14 @@ const runYtDlp = (videoURL: string, outputTemplate: string) => new Promise<void>
     if (settled) return
     if (code !== 0) {
       const details = stderr.trim().slice(-2000)
-      fail(new EventExtractionError(`yt-dlp could not fetch this transcript.${details ? ` ${details}` : ` Exit code ${code}.`}`))
+      const cookieHint = details.includes('Sign in to confirm') || details.includes('not a bot')
+        ? cookieConfig.source === 'none'
+          ? ' No yt-dlp cookie source was configured; set YTDLP_COOKIES_FILE to a valid exported YouTube cookies file.'
+          : ' yt-dlp received the configured cookies, but YouTube rejected them. Re-export fresh YouTube cookies and check that yt-dlp is running under the same Windows account and network session.'
+        : ''
+      fail(new EventExtractionError(
+        `yt-dlp could not fetch this transcript.${details ? ` ${details}` : ` Exit code ${code}.`}${cookieHint}`,
+      ))
       return
     }
 
@@ -159,7 +187,7 @@ const fetchTranscript = async (
   const outputTemplate = path.win32.join(stagingDirectory, `${vod.videoID}.%(ext)s`)
   try {
     log('Running yt-dlp to fetch English subtitles.')
-    await runYtDlp(getVideoUrl(vod), outputTemplate)
+    await runYtDlp(getVideoUrl(vod), outputTemplate, log)
     const files = await readdir(stagingDirectory)
     const transcriptFileName = files.find((fileName) =>
       fileName.startsWith(`${vod.videoID}.`) && fileName.endsWith('.vtt'),
@@ -225,60 +253,82 @@ const parseCandidateEvents = (value: unknown): CandidateEvent[] => {
   )
 }
 
-const readGeminiText = async (prompt: string, apiKey: string): Promise<string> => {
-  let response: Response
-  try {
-    response = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`,
-      {
+const getInteractionText = (payload: unknown): string => {
+  if (!isRecord(payload) || !Array.isArray(payload.steps)) {
+    throw new EventExtractionError('Gemini response did not contain interaction steps.')
+  }
+  if (payload.status !== 'completed') {
+    const status = typeof payload.status === 'string' ? payload.status : 'unknown'
+    throw new EventExtractionError(`Gemini interaction did not complete successfully (status: ${status}).`)
+  }
+
+  const textParts: string[] = []
+  for (const step of payload.steps) {
+    if (!isRecord(step) || step.type !== 'model_output' || !Array.isArray(step.content)) continue
+    for (const part of step.content) {
+      if (isRecord(part) && part.type === 'text' && typeof part.text === 'string') textParts.push(part.text)
+    }
+  }
+  const text = textParts.join('')
+
+  if (!text) {
+    throw new EventExtractionError('Gemini response did not contain generated event text.')
+  }
+  return text
+}
+
+const readGeminiText = async (prompt: string, apiKey: string, log: EventLogger): Promise<string> => {
+  for (let attempt = 1; attempt <= GEMINI_MAX_ATTEMPTS; attempt += 1) {
+    let response: Response
+    try {
+      response = await fetch('https://generativelanguage.googleapis.com/v1beta/interactions', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
+          'Api-Revision': '2026-05-20',
           'x-goog-api-key': apiKey,
         },
         body: JSON.stringify({
-          contents: [{ parts: [{ text: prompt }] }],
-          generationConfig: {
-            responseMimeType: 'application/json',
-            temperature: 0.2,
+          model: GEMINI_MODEL,
+          input: prompt,
+          service_tier: GEMINI_SERVICE_TIER,
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
           },
         }),
-        signal: AbortSignal.timeout(180_000),
-      },
-    )
-  } catch (error) {
-    throw new EventExtractionError(
-      error instanceof Error ? `Gemini request failed: ${error.message}` : 'Gemini request failed.',
-    )
-  }
+        signal: AbortSignal.timeout(GEMINI_TIMEOUT_MS),
+      })
+    } catch (error) {
+      throw new EventExtractionError(
+        error instanceof Error ? `Gemini request failed: ${error.message}` : 'Gemini request failed.',
+      )
+    }
 
-  if (!response.ok) {
+    if (response.ok) {
+      let payload: unknown
+      try {
+        payload = await response.json()
+      } catch {
+        throw new EventExtractionError('Gemini returned an invalid JSON response.')
+      }
+      return getInteractionText(payload)
+    }
+
     const details = (await response.text()).slice(0, 1000)
+    if ((response.status === 429 || response.status === 503) && attempt < GEMINI_MAX_ATTEMPTS) {
+      const delayMilliseconds = 5_000 * (2 ** (attempt - 1))
+      log(`Gemini Flex returned HTTP ${response.status}; retrying in ${delayMilliseconds / 1000} seconds.`)
+      await new Promise((resolve) => setTimeout(resolve, delayMilliseconds))
+      continue
+    }
+
     throw new EventExtractionError(
       `Gemini API returned HTTP ${response.status}.${details ? ` ${details}` : ''}`,
     )
   }
 
-  let payload: unknown
-  try {
-    payload = await response.json()
-  } catch {
-    throw new EventExtractionError('Gemini returned an invalid JSON response.')
-  }
-
-  if (!isRecord(payload) || !Array.isArray(payload.candidates)) {
-    throw new EventExtractionError('Gemini response did not contain any candidates.')
-  }
-  const firstCandidate = payload.candidates[0]
-  if (!isRecord(firstCandidate) || !isRecord(firstCandidate.content) || !Array.isArray(firstCandidate.content.parts)) {
-    throw new EventExtractionError('Gemini response did not contain generated event text.')
-  }
-  const firstPart = firstCandidate.content.parts[0]
-  if (!isRecord(firstPart) || typeof firstPart.text !== 'string') {
-    throw new EventExtractionError('Gemini response did not contain generated event text.')
-  }
-
-  return firstPart.text
+  throw new EventExtractionError('Gemini Flex request failed after all retry attempts.')
 }
 
 const getEventDatetime = (vodDatetime: string, starttime: string): string | null => {
@@ -327,7 +377,7 @@ export async function extractEventsForVod(
     .replaceAll('[VOD_START_DATETIME]', vod.datetime || 'unavailable')
 
   log(`Sending transcript to Gemini (${GEMINI_MODEL}).`)
-  const generatedText = await readGeminiText(prompt, apiKey)
+  const generatedText = await readGeminiText(prompt, apiKey, log)
   let generatedEvents: unknown
   try {
     generatedEvents = JSON.parse(generatedText)

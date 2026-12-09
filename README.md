@@ -154,6 +154,8 @@ requests to Express on port `3001`.
   events with no Story or Devlog allocation default to Devlog.
 - Each VOD has an ID-based color shared by its card's left bar, its connector
   lines, and the left bars of its event cards in all allocation tracks.
+  VODs with linked events show a dot in that color at the connector's origin
+  on the midpoint of the card's right edge.
   Connector lines are clipped to the vertical bounds of the event-card
   scrolling area and fade out over 28 pixels at its top and bottom edges,
   keeping headers and the space below the tracks clear.
@@ -193,6 +195,24 @@ requests to Express on port `3001`.
   persistence API to `vods.json`; existing VODs are loaded when the project
   directory is selected. Server terminal logs show fetch stages and each VOD
   whose metadata is retrieved. The server requires `yt-dlp` on `PATH`.
+- If YouTube blocks transcript retrieval with a sign-in or bot check, set
+  `YTDLP_COOKIES_FROM_BROWSER` to a browser/profile spec supported by yt-dlp
+  (for example, `edge` or `chrome`) before starting the server. Transcript
+  extraction then passes that value to yt-dlp's `--cookies-from-browser`
+  option. If the browser cookie database is locked, export YouTube cookies in
+  Netscape format and set `YTDLP_COOKIES_FILE` to the file's absolute path;
+  this setting takes precedence over `YTDLP_COOKIES_FROM_BROWSER`. Cookie files
+  contain login credentials: keep them outside the project directory and never
+  commit or share them. LoreManor does not copy or persist browser cookies.
+  In PowerShell:
+
+  ```powershell
+  $env:YTDLP_COOKIES_FILE = 'C:\Users\YourName\yt-cookies.txt'
+  npm run dev
+  ```
+
+  See yt-dlp's [cookie export guidance](https://github.com/yt-dlp/yt-dlp/wiki/Extractors#exporting-youtube-cookies) for current instructions. YouTube cookies may expire or rotate; refresh the export when yt-dlp starts reporting authentication errors.
+
 - Configure a Gemini API key in **Settings** to enable **Extract events** on
   each VOD. The server fetches English captions with `yt-dlp`, caches them as
   `<videoID>.vtt` in the active project directory, and reuses a non-empty cached
@@ -203,10 +223,11 @@ requests to Express on port `3001`.
   VOD's events and clears the flag. Existing `vods.json` entries without the
   flag are loaded as `false`. The API key remains in browser local storage and is sent
   to the server only with an extraction request; it is not written to project
-  files or server logs. Event extraction uses `gemini-3.5-flash-lite`, Google's
-  high-throughput Flash-Lite model, to keep transcript processing costs low
-  while retaining the structured-output capability required by the prompt. The
-  server build copies the extraction prompt alongside the compiled application.
+  files or server logs. Event extraction uses `gemini-3.8-flash` through the
+  Gemini Interactions API Flex tier. Flex requests use a 15-minute timeout and
+  retry HTTP 429/503 responses with exponential backoff; they never fall back
+  to standard service. The server build copies the extraction prompt alongside
+  the compiled application.
 
 
 

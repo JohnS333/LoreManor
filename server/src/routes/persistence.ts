@@ -32,7 +32,13 @@ persistenceRouter.post('/vods/fetch', async (request, response, next) => {
     const existingVods = await loadCollection('vods', projectDirectory)
     const existingIds = new Set(existingVods.map((vod) => vod.videoID))
     const mergedVods = new Map(existingVods.map((vod) => [vod.videoID, vod]))
-    fetchedVods.forEach((vod) => mergedVods.set(vod.videoID, vod))
+    fetchedVods.forEach((vod) => {
+      const existingVod = mergedVods.get(vod.videoID)
+      mergedVods.set(vod.videoID, {
+        ...vod,
+        extractedEvents: existingVod?.extractedEvents ?? false,
+      })
+    })
     const addedCount = fetchedVods.filter((vod) => !existingIds.has(vod.videoID)).length
     const vods = [...mergedVods.values()].sort((first, second) =>
       (Date.parse(second.datetime) || 0) - (Date.parse(first.datetime) || 0),

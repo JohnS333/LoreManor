@@ -39,7 +39,8 @@ const isVod = (value: unknown): value is Vod =>
   typeof value.videoURL === 'string' &&
   typeof value.datetime === 'string' &&
   typeof value.vodTitle === 'string' &&
-  typeof value.thumbnailURL === 'string'
+  typeof value.thumbnailURL === 'string' &&
+  typeof value.extractedEvents === 'boolean'
 
 const isLoreEvent = (value: unknown): value is LoreEvent =>
   isRecord(value) &&
@@ -170,11 +171,19 @@ export async function loadCollection<K extends PersistenceCollection>(
     throw new Error(`Persisted file ${FILE_NAMES[collection]} contains invalid JSON.`)
   }
 
-  if (!Array.isArray(data) || !data.every(validators[collection])) {
+  const compatibleData = collection === 'vods' && Array.isArray(data)
+    ? data.map((item) =>
+      isRecord(item) && item.extractedEvents === undefined
+        ? { ...item, extractedEvents: false }
+        : item,
+    )
+    : data
+
+  if (!Array.isArray(compatibleData) || !compatibleData.every(validators[collection])) {
     throw new Error(`Persisted file ${FILE_NAMES[collection]} has an invalid data format.`)
   }
 
-  return data as PersistedData[K]
+  return compatibleData as PersistedData[K]
 }
 
 export const saveChannels = (projectDirectory: unknown, data: unknown) =>

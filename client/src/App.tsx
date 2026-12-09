@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type PointerEvent, type RefObject } from 'react'
 import type { Channel, LoreEvent, Vod } from '../../shared/types/api'
-import { fetchChannelVods, fetchVodEvents, loadChannels, loadEvents, loadVods, saveChannels, saveEvents } from './services/api'
+import { fetchChannelVods, fetchVodEvents, loadChannels, loadEvents, loadVods, saveChannels, saveEvents, saveVods } from './services/api'
 import './App.css'
 
 const PROJECT_DIRECTORY_STORAGE_KEY = 'loreManor.projectDirectory'
@@ -294,6 +294,7 @@ function App() {
   const [eventDialog, setEventDialog] = useState<
     | { mode: 'add'; datetime: string }
     | { mode: 'edit' | 'delete'; eventID: string }
+    | { mode: 'delete-vod-events'; videoID: string }
     | null
   >(null)
   const eventDialogRef = useRef<HTMLDialogElement>(null)
@@ -560,8 +561,13 @@ function App() {
         ...events.filter((event) => !(event.sourceType === 'VOD' && event.vodId === vod.videoID)),
         ...result.events,
       ]))
+      const updatedVods = vods.map((item) =>
+        item.videoID === vod.videoID ? { ...item, extractedEvents: true } : item,
+      )
       await saveEvents(projectDirectory, updatedEvents)
       setEvents(updatedEvents)
+      await saveVods(projectDirectory, updatedVods)
+      setVods(updatedVods)
       setEventExtractionNotice(
         result.transcriptReused
           ? `Extracted ${result.events.length} event${result.events.length === 1 ? '' : 's'} from the cached transcript.`
@@ -604,8 +610,16 @@ function App() {
     setEventDialog({ mode, eventID: event.eventID })
   }
 
+  const openRemoveVodEventsDialog = (vod: Vod) => {
+    setEventSaveError('')
+    setEventDialog({ mode: 'delete-vod-events', videoID: vod.videoID })
+  }
+
   const editedEvent = eventDialog?.mode === 'edit'
     ? events.find((event) => event.eventID === eventDialog.eventID)
+    : undefined
+  const vodForEventDialog = eventDialog?.mode === 'delete-vod-events'
+    ? vods.find((vod) => vod.videoID === eventDialog.videoID)
     : undefined
 
   useLayoutEffect(() => {
@@ -629,6 +643,28 @@ function App() {
         return
       }
       updatedDatetime = new Date(timestamp).toISOString()
+    }
+    if (eventDialog.mode === 'delete-vod-events') {
+      const updatedEvents = events.filter(
+        (item) => !(item.sourceType === 'VOD' && item.vodId === eventDialog.videoID),
+      )
+      const updatedVods = vods.map((vod) =>
+        vod.videoID === eventDialog.videoID ? { ...vod, extractedEvents: false } : vod,
+      )
+      setEventSaving(true)
+      setEventSaveError('')
+      try {
+        await saveEvents(projectDirectory, updatedEvents)
+        setEvents(updatedEvents)
+        await saveVods(projectDirectory, updatedVods)
+        setVods(updatedVods)
+        eventDialogRef.current?.close()
+      } catch (error) {
+        setEventSaveError(error instanceof Error ? error.message : 'Unable to remove VOD events.')
+      } finally {
+        setEventSaving(false)
+      }
+      return
     }
     const updatedEvents = eventDialog.mode === 'add'
       ? sortEventsNewestFirst([
@@ -1021,6 +1057,16 @@ function App() {
                     >
                       {extractingVideoID === vod.videoID ? 'Extracting…' : 'Extract events'}
                     </button>
+                    {vod.extractedEvents && (
+                      <button
+                        className="channel-fetch-button vod-remove-events-button"
+                        type="button"
+                        onClick={() => openRemoveVodEventsDialog(vod)}
+                        disabled={eventWritesDisabled}
+                      >
+                        Remove all events
+                      </button>
+                    )}
                   </div>
                 </article>
               ))
@@ -1219,7 +1265,13 @@ function App() {
             <div>
               <p className="track-kicker">Timeline</p>
               <h2 id="event-dialog-heading">
-                {eventDialog.mode === 'add' ? 'Add manual event' : eventDialog.mode === 'edit' ? 'Edit event' : 'Delete event'}
+                {eventDialog.mode === 'add'
+                  ? 'Add manual event'
+                  : eventDialog.mode === 'edit'
+                    ? 'Edit event'
+                    : eventDialog.mode === 'delete-vod-events'
+                      ? 'Remove all VOD events'
+                      : 'Delete event'}
               </h2>
             </div>
           </div>
@@ -1256,6 +1308,11 @@ function App() {
                   required
                 />
               </>
+            ) : eventDialog.mode === 'delete-vod-events' ? (
+              <p className="field-description">
+                Remove all {events.filter((item) => item.sourceType === 'VOD' && item.vodId === eventDialog.videoID).length} events from{' '}
+                <strong>{vodForEventDialog?.vodTitle ?? 'this VOD'}</strong>? This cannot be undone. Source files and clips will not be deleted.
+              </p>
             ) : (
               <>
                 <p className="field-description">Delete this event from the timeline? Source files and clips will not be deleted.</p>
@@ -1266,7 +1323,15 @@ function App() {
             <div className="settings-actions">
               <button className="clear-button" type="button" onClick={() => eventDialogRef.current?.close()} disabled={eventSaving}>Cancel</button>
               <button className="save-button" type="submit" disabled={eventWritesDisabled}>
-                {eventSaving ? 'Saving...' : eventDialog.mode === 'add' ? 'Add event' : eventDialog.mode === 'edit' ? 'Save changes' : 'Delete event'}
+                {eventSaving
+                  ? 'Saving...'
+                  : eventDialog.mode === 'add'
+                    ? 'Add event'
+                    : eventDialog.mode === 'edit'
+                      ? 'Save changes'
+                      : eventDialog.mode === 'delete-vod-events'
+                        ? 'Remove all events'
+                        : 'Delete event'}
               </button>
             </div>
           </form>

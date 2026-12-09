@@ -14,6 +14,7 @@ export type Vod = {
   datetime: string
   vodTitle: string
   thumbnailURL: string
+  extractedEvents: boolean
 }
 
 export type EventSourceType = 'VOD' | 'manual' | 'Discord'

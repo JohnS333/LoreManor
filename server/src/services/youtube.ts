@@ -76,6 +76,7 @@ const toVod = (entry: unknown): Vod | null => {
     datetime: getDatetime(entry),
     vodTitle: typeof entry.title === 'string' && entry.title ? entry.title : entry.id,
     thumbnailURL: typeof thumbnail === 'string' ? thumbnail : `https://i.ytimg.com/vi/${entry.id}/hqdefault.jpg`,
+    extractedEvents: false,
   }
 }
 

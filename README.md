@@ -24,6 +24,7 @@ client and server share the definitions in [shared/types/api.ts](shared/types/ap
 - `datetime` (`string`) — Start or release time as an ISO 8601 UTC string. Fetching falls back to an upload or release date at midnight UTC, or an empty string when no date is available.
 - `vodTitle` (`string`) — Video title.
 - `thumbnailURL` (`string`) — Preview image URL.
+- `extractedEvents` (`boolean`) — Whether events have been extracted for the VOD.
 
 ### Event (`events.json`)
 
@@ -197,7 +198,10 @@ requests to Express on port `3001`.
   `<videoID>.vtt` in the active project directory, and reuses a non-empty cached
   transcript on later extractions. Gemini-generated events are validated,
   normalized to the shared event schema, merged into `events.json`, and shown
-  in the Events track. The API key remains in browser local storage and is sent
+  in the Events track. Successful extraction sets the VOD's `extractedEvents`
+  flag; its card then offers **Remove all events**, which removes only that
+  VOD's events and clears the flag. Existing `vods.json` entries without the
+  flag are loaded as `false`. The API key remains in browser local storage and is sent
   to the server only with an extraction request; it is not written to project
   files or server logs. Event extraction uses `gemini-3.5-flash-lite`, Google's
   high-throughput Flash-Lite model, to keep transcript processing costs low

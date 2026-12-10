@@ -81,12 +81,11 @@ export async function fetchChannelVods(
 export async function fetchVodEvents(
   projectDirectory: string,
   vod: Vod,
-  geminiApiKey: string,
 ): Promise<{ events: FetchVodEventsResponse; transcriptReused: boolean }> {
   const response = await fetch('/api/events/fetch', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ projectDirectory, vod, geminiApiKey }),
+    body: JSON.stringify({ projectDirectory, vod }),
   })
 
   if (!response.ok) {
@@ -99,6 +98,46 @@ export async function fetchVodEvents(
   return {
     events,
     transcriptReused: response.headers.get('X-Transcript-Reused') === 'true',
+  }
+}
+
+export async function getGeminiApiKeyStatus(projectDirectory: string): Promise<boolean> {
+  const query = new URLSearchParams({ projectDirectory })
+  const response = await fetch(`/api/settings/gemini-api-key?${query}`)
+
+  if (!response.ok) {
+    const result = await response.json().catch(() => null) as { error?: unknown } | null
+    const message = typeof result?.error === 'string' ? result.error : `API request failed with status ${response.status}`
+    throw new Error(message)
+  }
+
+  const result = await response.json() as { configured?: unknown }
+  if (typeof result.configured !== 'boolean') throw new Error('The server returned an invalid Gemini API key status.')
+  return result.configured
+}
+
+export async function saveGeminiApiKey(projectDirectory: string, apiKey: string): Promise<void> {
+  const response = await fetch('/api/settings/gemini-api-key', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ projectDirectory, apiKey }),
+  })
+
+  if (!response.ok) {
+    const result = await response.json().catch(() => null) as { error?: unknown } | null
+    const message = typeof result?.error === 'string' ? result.error : `API request failed with status ${response.status}`
+    throw new Error(message)
+  }
+}
+
+export async function removeGeminiApiKey(projectDirectory: string): Promise<void> {
+  const query = new URLSearchParams({ projectDirectory })
+  const response = await fetch(`/api/settings/gemini-api-key?${query}`, { method: 'DELETE' })
+
+  if (!response.ok) {
+    const result = await response.json().catch(() => null) as { error?: unknown } | null
+    const message = typeof result?.error === 'string' ? result.error : `API request failed with status ${response.status}`
+    throw new Error(message)
   }
 }
 

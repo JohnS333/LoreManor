@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent as ReactClipboardEvent, type FormEvent, type PointerEvent, type RefObject } from 'react'
 import type { Channel, LoreEvent, Vod } from '../../shared/types/api'
-import { attachManualEventImage, fetchChannelVods, fetchVodEvents, loadChannels, loadEvents, loadVods, saveChannels, saveEvents, saveVods, uploadManualEventImage } from './services/api'
+import { attachManualEventImage, fetchChannelVods, fetchVodEvents, getGeminiApiKeyStatus, loadChannels, loadEvents, loadVods, removeGeminiApiKey, saveChannels, saveEvents, saveGeminiApiKey as persistGeminiApiKey, saveVods, uploadManualEventImage } from './services/api'
 import './App.css'
 
 const PROJECT_DIRECTORY_STORAGE_KEY = 'loreManor.projectDirectory'
@@ -279,9 +279,12 @@ function App() {
   const [events, setEvents] = useState<LoreEvent[]>([])
   const [projectDirectory, setProjectDirectory] = useState(getStoredProjectDirectory)
   const [directoryDraft, setDirectoryDraft] = useState(projectDirectory)
-  const [geminiApiKey, setGeminiApiKey] = useState(getStoredGeminiApiKey)
-  const [geminiApiKeyDraft, setGeminiApiKeyDraft] = useState(geminiApiKey)
+  const [legacyGeminiApiKey, setLegacyGeminiApiKey] = useState(getStoredGeminiApiKey)
+  const [geminiApiKeyDraft, setGeminiApiKeyDraft] = useState('')
+  const [geminiApiKeyConfigured, setGeminiApiKeyConfigured] = useState(false)
+  const [geminiApiKeyLoading, setGeminiApiKeyLoading] = useState(Boolean(projectDirectory))
   const [geminiApiKeyNotice, setGeminiApiKeyNotice] = useState('')
+  const [geminiApiKeyError, setGeminiApiKeyError] = useState('')
   const [directoryError, setDirectoryError] = useState('')
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [channelFormOpen, setChannelFormOpen] = useState(false)
@@ -364,6 +367,38 @@ function App() {
     if (!projectDirectory) return
 
     let isCurrent = true
+    getGeminiApiKeyStatus(projectDirectory)
+      .then(async (configured) => {
+        if (legacyGeminiApiKey) {
+          if (!configured) {
+            await persistGeminiApiKey(projectDirectory, legacyGeminiApiKey)
+            if (isCurrent) setGeminiApiKeyNotice('Moved the saved key from this browser into the project folder.')
+          }
+          localStorage.removeItem(GEMINI_API_KEY_STORAGE_KEY)
+          setLegacyGeminiApiKey('')
+          configured = true
+        }
+        if (isCurrent) setGeminiApiKeyConfigured(configured)
+      })
+      .catch((error: unknown) => {
+        if (isCurrent) {
+          setGeminiApiKeyConfigured(false)
+          setGeminiApiKeyError(error instanceof Error ? error.message : 'Unable to load the Gemini API key.')
+        }
+      })
+      .finally(() => {
+        if (isCurrent) setGeminiApiKeyLoading(false)
+      })
+
+    return () => {
+      isCurrent = false
+    }
+  }, [projectDirectory, legacyGeminiApiKey])
+
+  useEffect(() => {
+    if (!projectDirectory) return
+
+    let isCurrent = true
     loadVods(projectDirectory)
       .then((storedVods) => {
         if (isCurrent) {
@@ -408,9 +443,10 @@ function App() {
 
   const openSettings = () => {
     setDirectoryDraft(projectDirectory)
-    setGeminiApiKeyDraft(geminiApiKey)
+    setGeminiApiKeyDraft('')
     setDirectoryError('')
     setGeminiApiKeyNotice('')
+    setGeminiApiKeyError('')
     setSettingsOpen(true)
   }
 
@@ -443,6 +479,10 @@ function App() {
     setEventExtractionError('')
     setEventExtractionNotice('')
     setEventSaveError('')
+    setGeminiApiKeyError('')
+    setGeminiApiKeyConfigured(false)
+    setGeminiApiKeyLoading(true)
+    setGeminiApiKeyDraft('')
     setProjectDirectory(directory)
     setSettingsOpen(false)
   }
@@ -465,31 +505,64 @@ function App() {
     setEventExtractionError('')
     setEventExtractionNotice('')
     setEventSaveError('')
+    setGeminiApiKeyConfigured(false)
+    setGeminiApiKeyLoading(false)
+    setGeminiApiKeyDraft('')
     setDirectoryDraft('')
     setDirectoryError('')
   }
 
-  const saveGeminiApiKey = (event: FormEvent<HTMLFormElement>) => {
+  const saveGeminiApiKey = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     const apiKey = geminiApiKeyDraft.trim()
-    if (apiKey) {
-      localStorage.setItem(GEMINI_API_KEY_STORAGE_KEY, apiKey)
-      setGeminiApiKey(apiKey)
-      setGeminiApiKeyDraft(apiKey)
-      setGeminiApiKeyNotice('Gemini API key saved in this browser.')
+    if (!projectDirectory) {
+      setGeminiApiKeyError('Set the project directory before saving a Gemini API key.')
+      return
+    }
+    if (!apiKey) {
+      setGeminiApiKeyError('Enter a Gemini API key.')
       return
     }
 
-    localStorage.removeItem(GEMINI_API_KEY_STORAGE_KEY)
-    setGeminiApiKey('')
-    setGeminiApiKeyNotice('Gemini API key removed from this browser.')
+    setGeminiApiKeyLoading(true)
+    setGeminiApiKeyError('')
+    setGeminiApiKeyNotice('')
+    try {
+      await persistGeminiApiKey(projectDirectory, apiKey)
+      localStorage.removeItem(GEMINI_API_KEY_STORAGE_KEY)
+      setLegacyGeminiApiKey('')
+      setGeminiApiKeyConfigured(true)
+      setGeminiApiKeyDraft('')
+      setGeminiApiKeyNotice('Gemini API key saved in this project folder.')
+    } catch (error) {
+      setGeminiApiKeyError(error instanceof Error ? error.message : 'Unable to save the Gemini API key.')
+    } finally {
+      setGeminiApiKeyLoading(false)
+    }
   }
 
-  const clearGeminiApiKey = () => {
-    localStorage.removeItem(GEMINI_API_KEY_STORAGE_KEY)
-    setGeminiApiKey('')
-    setGeminiApiKeyDraft('')
-    setGeminiApiKeyNotice('Gemini API key removed from this browser.')
+  const clearGeminiApiKey = async () => {
+    if (!projectDirectory) {
+      localStorage.removeItem(GEMINI_API_KEY_STORAGE_KEY)
+      setLegacyGeminiApiKey('')
+      return
+    }
+
+    setGeminiApiKeyLoading(true)
+    setGeminiApiKeyError('')
+    setGeminiApiKeyNotice('')
+    try {
+      await removeGeminiApiKey(projectDirectory)
+      localStorage.removeItem(GEMINI_API_KEY_STORAGE_KEY)
+      setLegacyGeminiApiKey('')
+      setGeminiApiKeyConfigured(false)
+      setGeminiApiKeyDraft('')
+      setGeminiApiKeyNotice('Gemini API key removed from this project folder.')
+    } catch (error) {
+      setGeminiApiKeyError(error instanceof Error ? error.message : 'Unable to remove the Gemini API key.')
+    } finally {
+      setGeminiApiKeyLoading(false)
+    }
   }
 
   const addChannel = async (event: FormEvent<HTMLFormElement>) => {
@@ -563,7 +636,7 @@ function App() {
 
   const extractEventsForVod = async (vod: Vod) => {
     if (eventWritesDisabled) return
-    if (!geminiApiKey.trim()) {
+    if (!geminiApiKeyConfigured) {
       setEventExtractionError('Add a Gemini API key in Settings before extracting events.')
       openSettings()
       return
@@ -574,7 +647,7 @@ function App() {
     setEventExtractionNotice('')
 
     try {
-      const result = await fetchVodEvents(projectDirectory, vod, geminiApiKey)
+      const result = await fetchVodEvents(projectDirectory, vod)
       const updatedEvents = sortEventsNewestFirst(normalizeEventAllocations([
         ...events.filter((event) => !(event.sourceType === 'VOD' && event.vodId === vod.videoID)),
         ...result.events,
@@ -1325,7 +1398,7 @@ function App() {
             <form className="settings-form settings-key-form" onSubmit={saveGeminiApiKey}>
               <label htmlFor="gemini-api-key">Gemini API key</label>
               <p className="field-description">
-                Stored in this browser only (not encrypted). Sent to the server for extraction; never saved with project files.
+                Stored as a local, unencrypted file in this project's <code>.loremanor</code> folder, not in browser storage. The key file is excluded from Git.
               </p>
               <input
                 id="gemini-api-key"
@@ -1334,15 +1407,19 @@ function App() {
                 onChange={(event) => {
                   setGeminiApiKeyDraft(event.target.value)
                   setGeminiApiKeyNotice('')
+                  setGeminiApiKeyError('')
                 }}
                 autoComplete="new-password"
                 spellCheck={false}
-                placeholder={geminiApiKey ? 'Saved API key' : 'Enter your Gemini API key'}
+                placeholder={geminiApiKeyConfigured ? 'Enter a new key to replace the saved key' : 'Enter your Gemini API key'}
+                disabled={!projectDirectory || geminiApiKeyLoading}
               />
+              {geminiApiKeyLoading && <p className="field-description" role="status">Checking or updating the project key…</p>}
+              {geminiApiKeyError && <p className="field-error" role="alert">{geminiApiKeyError}</p>}
               {geminiApiKeyNotice && <p className="field-description" role="status">{geminiApiKeyNotice}</p>}
               <div className="settings-actions">
-                <button className="clear-button" type="button" onClick={clearGeminiApiKey} disabled={!geminiApiKey}>Remove key</button>
-                <button className="save-button" type="submit">Save key</button>
+                <button className="clear-button" type="button" onClick={clearGeminiApiKey} disabled={geminiApiKeyLoading || (!geminiApiKeyConfigured && !legacyGeminiApiKey)}>Remove key</button>
+                <button className="save-button" type="submit" disabled={!projectDirectory || geminiApiKeyLoading || !geminiApiKeyDraft.trim()}>Save key</button>
               </div>
             </form>
           </section>

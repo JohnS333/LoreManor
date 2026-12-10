@@ -4,6 +4,7 @@ import { eventsRouter } from './routes/events.js'
 import { healthRouter } from './routes/health.js'
 import { mediaRouter } from './routes/media.js'
 import { persistenceRouter } from './routes/persistence.js'
+import { settingsRouter } from './routes/settings.js'
 
 const app = express()
 const port = Number(process.env.PORT) || 3001
@@ -14,6 +15,7 @@ app.use('/api', healthRouter)
 app.use('/api', eventsRouter)
 app.use('/api', mediaRouter)
 app.use('/api', persistenceRouter)
+app.use('/api', settingsRouter)
 
 app.use((error: unknown, _request: express.Request, response: express.Response, _next: express.NextFunction) => {
   console.error(error)

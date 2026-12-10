@@ -230,9 +230,13 @@ requests to Express on port `3001`.
   in the Events track. Successful extraction sets the VOD's `extractedEvents`
   flag; its card then offers **Remove all events**, which removes only that
   VOD's events and clears the flag. Existing `vods.json` entries without the
-  flag are loaded as `false`. The API key remains in browser local storage and is sent
-  to the server only with an extraction request; it is not written to project
-  files or server logs. Event extraction uses `gemini-3.8-flash` through the
+  flag are loaded as `false`. The API key is saved by the server at
+  `.loremanor/gemini-api-key` as a local, unencrypted file in the active project
+  directory and is excluded from Git by `.loremanor/.gitignore`; the browser
+  only sends it when saving or replacing the key, and receives only whether one
+  is configured. Existing
+  browser-stored keys are moved into the selected project's folder. The key is
+  not written to server logs. Event extraction uses `gemini-3.8-flash` through the
   Gemini Interactions API Flex tier. Flex requests use a 15-minute timeout and
   retry HTTP 429/503 responses with exponential backoff; they never fall back
   to standard service. The server build copies the extraction prompt alongside

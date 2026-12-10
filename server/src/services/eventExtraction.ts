@@ -355,7 +355,7 @@ const createLoreEvents = (videoID: string, vodDatetime: string, candidates: Cand
 export async function extractEventsForVod(
   projectDirectoryInput: unknown,
   vodInput: unknown,
-  apiKeyInput: unknown,
+  apiKeyInput: string | null,
   log: EventLogger,
 ): Promise<EventExtractionResult> {
   log('Validating project directory, VOD object, and Gemini API key.')

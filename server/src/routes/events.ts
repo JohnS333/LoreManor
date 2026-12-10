@@ -1,17 +1,19 @@
 import { randomUUID } from 'node:crypto'
 import { Router } from 'express'
 import { EventExtractionError, EventExtractionValidationError, extractEventsForVod } from '../services/eventExtraction.js'
+import { getGeminiApiKey } from '../services/geminiApiKey.js'
 import { PersistenceValidationError } from '../services/persistence.js'
 
 export const eventsRouter = Router()
 
 eventsRouter.post('/events/fetch', async (request, response, next) => {
-  const { projectDirectory, vod, geminiApiKey } = request.body ?? {}
+  const { projectDirectory, vod } = request.body ?? {}
   const extractionId = randomUUID().slice(0, 8)
   const log = (message: string) => console.info(`[Event extraction ${extractionId}] ${message}`)
 
   log('Starting VOD event extraction.')
   try {
+    const geminiApiKey = await getGeminiApiKey(projectDirectory)
     const result = await extractEventsForVod(projectDirectory, vod, geminiApiKey, log)
     log('Event extraction completed successfully.')
     response.setHeader('Access-Control-Expose-Headers', 'X-Transcript-Reused')

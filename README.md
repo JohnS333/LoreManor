@@ -47,7 +47,7 @@ client and server share the definitions in [shared/types/api.ts](shared/types/ap
 Each entry is a non-empty string naming a track. The main Events lanes are
 `Story` and `Devlog`.
 
-### Video Project (`projects.json`)
+### Video Project (`videoprojects.json`)
 
 - `projectID` (`string`) — Project identifier.
 - `projectName` (`string`) — Display name.
@@ -144,10 +144,11 @@ requests to Express on port `3001`.
   allocation tracks are shown.
 - The Events track is ordered chronologically. Events derived from VODs or other
   external sources are locked in the timeline and cannot be manually reordered.
-  A horizontal divider with a **+** button appears between each pair of event
-  cards to insert a `sourceType: "manual"` event whose starting datetime is the
-  midpoint between the event above and the event below. Manually added events
-  can be dragged and dropped anywhere in the timeline with live predictive
+  A horizontal divider with a **+** button appears above the newest event and
+  between each pair of event cards. The top divider inserts a
+  `sourceType: "manual"` event with the current time; dividers between events
+  default to the midpoint between their timestamps. Manually added events can
+  be dragged and dropped anywhere in the timeline with live predictive
   snapping; releasing the mouse confirms the new position and updates the
   event's datetime to the midpoint of its new neighbors.
   Use **Edit** on a manual event to set its date and time directly in local time.
@@ -193,8 +194,10 @@ requests to Express on port `3001`.
   browser local storage. The directory can be updated or cleared from the same dialog.
 - Domain data is persisted through `PUT /api/persistence/:collection`. Supported
   collections map to `channels.json`, `vods.json`, `events.json`,
-  `allocation-tracks.json`, and `projects.json` in the active project directory.
-  The server validates each payload and replaces JSON files atomically.
+  `allocation-tracks.json`, and `videoprojects.json` in the active project directory.
+  The server validates each payload and replaces JSON files atomically. Existing
+  `projects.json` files are loaded for compatibility and removed after the first
+  successful save to `videoprojects.json`.
 - Channels are loaded from `channels.json` when a project directory is selected.
   Adding a channel saves the updated channel list through the persistence API;
   the name is inferred from the URL when possible and may be overridden.

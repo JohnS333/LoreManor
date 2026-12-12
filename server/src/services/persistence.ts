@@ -17,8 +17,10 @@ const FILE_NAMES: Record<PersistenceCollection, string> = {
   vods: 'vods.json',
   events: 'events.json',
   allocationTracks: 'allocation-tracks.json',
-  projects: 'projects.json',
+  projects: 'videoprojects.json',
 }
+
+const LEGACY_PROJECTS_FILE_NAME = 'projects.json'
 
 const pendingWrites = new Map<string, Promise<void>>()
 
@@ -143,6 +145,13 @@ export async function saveCollection<K extends PersistenceCollection>(
   const validatedData = validateData(collection, data)
   const fileName = FILE_NAMES[collection]
   await enqueueWrite(path.win32.join(directory, fileName), validatedData)
+  if (collection === 'projects') {
+    try {
+      await unlink(path.win32.join(directory, LEGACY_PROJECTS_FILE_NAME))
+    } catch (error) {
+      if (!isRecord(error) || error.code !== 'ENOENT') throw error
+    }
+  }
 
   return {
     collection,
@@ -157,21 +166,31 @@ export async function loadCollection<K extends PersistenceCollection>(
   projectDirectory: unknown,
 ): Promise<PersistedData[K]> {
   const directory = await validateProjectDirectory(projectDirectory)
-  const filePath = path.win32.join(directory, FILE_NAMES[collection])
+  const fileName = FILE_NAMES[collection]
+  const filePath = path.win32.join(directory, fileName)
   let contents: string
+  let sourceFileName = fileName
 
   try {
     contents = await readFile(filePath, 'utf8')
   } catch (error) {
-    if (isRecord(error) && error.code === 'ENOENT') return [] as PersistedData[K]
-    throw error
+    if (!isRecord(error) || error.code !== 'ENOENT') throw error
+    if (collection !== 'projects') return [] as PersistedData[K]
+
+    sourceFileName = LEGACY_PROJECTS_FILE_NAME
+    try {
+      contents = await readFile(path.win32.join(directory, sourceFileName), 'utf8')
+    } catch (legacyError) {
+      if (isRecord(legacyError) && legacyError.code === 'ENOENT') return [] as PersistedData[K]
+      throw legacyError
+    }
   }
 
   let data: unknown
   try {
     data = JSON.parse(contents.replace(/^\uFEFF/, ''))
   } catch {
-    throw new Error(`Persisted file ${FILE_NAMES[collection]} contains invalid JSON.`)
+    throw new Error(`Persisted file ${sourceFileName} contains invalid JSON.`)
   }
 
   const compatibleData = collection === 'vods' && Array.isArray(data)
@@ -183,7 +202,7 @@ export async function loadCollection<K extends PersistenceCollection>(
     : data
 
   if (!Array.isArray(compatibleData) || !compatibleData.every(validators[collection])) {
-    throw new Error(`Persisted file ${FILE_NAMES[collection]} has an invalid data format.`)
+    throw new Error(`Persisted file ${sourceFileName} has an invalid data format.`)
   }
 
   return compatibleData as PersistedData[K]

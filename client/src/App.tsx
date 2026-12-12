@@ -1310,6 +1310,18 @@ function App() {
                   </div>
                 ) : (
                   <div className={`allocation-grid${dragState ? ' is-dragging' : ''}`} ref={allocationGridRef}>
+                    <div className="event-insert-divider">
+                      <button
+                        type="button"
+                        className="event-insert-button"
+                        disabled={eventWritesDisabled || Boolean(dragState)}
+                        aria-label="Add manual event at the top of the timeline"
+                        title="Add manual event at the top of the timeline"
+                        onClick={() => openAddEventDialog()}
+                      >
+                        <span aria-hidden="true">+</span>
+                      </button>
+                    </div>
                     {allocatedEvents.map((event, index) => {
                       const span = getEventSpan(event)
                       const isDraggingRow = dragState?.eventID === event.eventID

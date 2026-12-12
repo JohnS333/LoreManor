@@ -59,6 +59,19 @@ export async function loadEvents(projectDirectory: string): Promise<PersistedDat
   return response.json() as Promise<PersistedData['events']>
 }
 
+export async function loadProjects(projectDirectory: string): Promise<PersistedData['projects']> {
+  const query = new URLSearchParams({ projectDirectory })
+  const response = await fetch(`/api/persistence/projects?${query}`)
+
+  if (!response.ok) {
+    const result = await response.json().catch(() => null) as { error?: unknown } | null
+    const message = typeof result?.error === 'string' ? result.error : `API request failed with status ${response.status}`
+    throw new Error(message)
+  }
+
+  return response.json() as Promise<PersistedData['projects']>
+}
+
 export async function fetchChannelVods(
   projectDirectory: string,
   channelURL: string,

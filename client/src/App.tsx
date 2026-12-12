@@ -1,6 +1,6 @@
-import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent as ReactClipboardEvent, type FormEvent, type PointerEvent, type RefObject } from 'react'
-import type { Channel, LoreEvent, Vod } from '../../shared/types/api'
-import { attachManualEventImage, fetchChannelVods, fetchVodEvents, getGeminiApiKeyStatus, loadChannels, loadEvents, loadVods, removeGeminiApiKey, saveChannels, saveEvents, saveGeminiApiKey as persistGeminiApiKey, saveVods, uploadManualEventImage } from './services/api'
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent as ReactClipboardEvent, type DragEvent as ReactDragEvent, type FormEvent, type PointerEvent, type RefObject } from 'react'
+import type { Channel, LoreEvent, VideoProject, Vod } from '../../shared/types/api'
+import { attachManualEventImage, fetchChannelVods, fetchVodEvents, getGeminiApiKeyStatus, loadChannels, loadEvents, loadProjects, loadVods, removeGeminiApiKey, saveChannels, saveEvents, saveGeminiApiKey as persistGeminiApiKey, saveProjects, saveVods, uploadManualEventImage } from './services/api'
 import './App.css'
 
 const PROJECT_DIRECTORY_STORAGE_KEY = 'loreManor.projectDirectory'
@@ -110,6 +110,30 @@ const sortEventsNewestFirst = (events: LoreEvent[]) => [...events].sort((first, 
   return Date.parse(second.datetime) - Date.parse(first.datetime)
 })
 
+const sortEventsOldestFirst = (events: LoreEvent[]) => [...events].sort((first, second) => {
+  const firstTime = first.datetime ? Date.parse(first.datetime) : NaN
+  const secondTime = second.datetime ? Date.parse(second.datetime) : NaN
+  if (!Number.isFinite(firstTime)) return Number.isFinite(secondTime) ? 1 : 0
+  if (!Number.isFinite(secondTime)) return -1
+  return firstTime - secondTime
+})
+
+const syncEventProjectAllocations = (events: LoreEvent[], projects: VideoProject[]) => {
+  const projectIDsByEvent = new Map<string, string[]>()
+  for (const project of projects) {
+    for (const eventID of project.eventIDs) {
+      projectIDsByEvent.set(eventID, [...(projectIDsByEvent.get(eventID) ?? []), project.projectID])
+    }
+  }
+  return events.map((event) => {
+    const projectAllocations = projectIDsByEvent.get(event.eventID) ?? []
+    return event.projectAllocations.length === projectAllocations.length &&
+      event.projectAllocations.every((projectID, index) => projectID === projectAllocations[index])
+      ? event
+      : { ...event, projectAllocations }
+  })
+}
+
 const getLocalDatetimeInputValue = (datetime: string | null) => {
   const timestamp = datetime ? Date.parse(datetime) : NaN
   if (!Number.isFinite(timestamp)) return ''
@@ -156,24 +180,141 @@ const getChannelNameFromUrl = (channelURL: string) => {
 
 type ConnectorPath = { id: string; path: string; color: string }
 
-function ConnectorOverlay({ tracksRef, events, vods, vodsLoading, eventsLoading, dragTarget }: {
+function ConnectorOverlay({ tracksRef, events, vods, videoProjects, storyboardView, vodsLoading, eventsLoading, dragTarget }: {
   tracksRef: RefObject<HTMLDivElement | null>
   events: LoreEvent[]
   vods: Vod[]
+  videoProjects: VideoProject[]
+  storyboardView: boolean
   vodsLoading: boolean
   eventsLoading: boolean
   dragTarget: number | undefined
 }) {
   const [drawing, setDrawing] = useState({
-    width: 0, height: 0, clipTop: 0, clipBottom: 0,
+    width: 0, height: 0, clipTop: 0, clipRight: 0, clipBottom: 0, clipLeft: 0,
     paths: [] as ConnectorPath[],
   })
 
   useEffect(() => {
     const tracks = tracksRef.current
+    if (!tracks) return
+
+    if (storyboardView) {
+      const storyboardContent = tracks.querySelector<HTMLElement>('.storyboard-content')
+      const sourceScroll = storyboardContent?.querySelector<HTMLElement>('.storyboard-source-row .storyboard-lane-scroll')
+      if (!storyboardContent || !sourceScroll) return
+
+      const sourceCards = new Map([...sourceScroll.querySelectorAll<HTMLElement>('[data-storyboard-source-event]')]
+        .map((card) => [card.dataset.storyboardSourceEvent ?? '', card]))
+      const eventByID = new Map(events.map((event) => [event.eventID, event]))
+      const projectCards = new Map<string, HTMLElement[]>()
+      for (const card of storyboardContent.querySelectorAll<HTMLElement>('[data-storyboard-project-event]')) {
+        const projectID = card.dataset.storyboardProjectId ?? ''
+        projectCards.set(projectID, [...(projectCards.get(projectID) ?? []), card])
+      }
+      const connections = [...projectCards.values()].flatMap((cards) => cards.flatMap((card) => {
+        const eventID = card.dataset.storyboardProjectEvent ?? ''
+        const source = sourceCards.get(eventID)
+        const event = eventByID.get(eventID)
+        if (!source || !event) return []
+        return [{
+          id: `${card.dataset.storyboardProjectId}:${eventID}`,
+          source,
+          target: card,
+          color: event.vodId ? getVodColor(event.vodId) : '#cda978',
+        }]
+      }))
+      const nearbySources = new Set<Element>()
+      const nearbyTargets = new Set<Element>()
+      let frame: number | null = null
+      const updateConnectors = () => {
+        frame = null
+        const tracksRect = tracks.getBoundingClientRect()
+        const contentRect = storyboardContent.getBoundingClientRect()
+        const paths: ConnectorPath[] = []
+        for (const connection of connections) {
+          if (!nearbySources.has(connection.source) || !nearbyTargets.has(connection.target)) continue
+          const sourceRect = connection.source.getBoundingClientRect()
+          const targetRect = connection.target.getBoundingClientRect()
+          const startX = sourceRect.left + sourceRect.width / 2 - tracksRect.left
+          const startY = sourceRect.bottom - tracksRect.top
+          const endX = targetRect.left + targetRect.width / 2 - tracksRect.left
+          const endY = targetRect.top - tracksRect.top
+          const curve = Math.max(28, (endY - startY) * 0.45)
+          paths.push({
+            id: connection.id,
+            path: `M ${startX} ${startY} C ${startX} ${startY + curve}, ${endX} ${endY - curve}, ${endX} ${endY}`,
+            color: connection.color,
+          })
+        }
+        setDrawing({
+          width: tracks.clientWidth,
+          height: tracks.clientHeight,
+          clipTop: Math.max(0, contentRect.top - tracksRect.top),
+          clipRight: Math.max(0, tracksRect.right - contentRect.right),
+          clipBottom: Math.max(0, tracksRect.bottom - contentRect.bottom),
+          clipLeft: Math.max(0, contentRect.left - tracksRect.left),
+          paths,
+        })
+      }
+      const scheduleUpdate = () => {
+        if (frame === null) frame = window.requestAnimationFrame(updateConnectors)
+      }
+      const sourceObserver = new IntersectionObserver((entries) => {
+        for (const entry of entries) {
+          if (entry.isIntersecting) nearbySources.add(entry.target)
+          else nearbySources.delete(entry.target)
+        }
+        scheduleUpdate()
+      }, { root: sourceScroll, rootMargin: '220px' })
+      for (const card of sourceCards.values()) sourceObserver.observe(card)
+
+      const targetObservers = [...storyboardContent.querySelectorAll<HTMLElement>('.project-lane')].map((lane) => {
+        const observer = new IntersectionObserver((entries) => {
+          for (const entry of entries) {
+            if (entry.isIntersecting) nearbyTargets.add(entry.target)
+            else nearbyTargets.delete(entry.target)
+          }
+          scheduleUpdate()
+        }, { root: lane, rootMargin: '220px' })
+        for (const card of lane.querySelectorAll<HTMLElement>('[data-storyboard-project-event]')) {
+          observer.observe(card)
+        }
+        return observer
+      })
+      const resizeObserver = new ResizeObserver(scheduleUpdate)
+      resizeObserver.observe(tracks)
+      resizeObserver.observe(storyboardContent)
+      resizeObserver.observe(sourceScroll)
+      const projectScroll = storyboardContent.querySelector<HTMLElement>('.storyboard-projects')
+      if (projectScroll) {
+        resizeObserver.observe(projectScroll)
+        projectScroll.addEventListener('scroll', scheduleUpdate, { passive: true })
+      }
+      const projectLanes = [...storyboardContent.querySelectorAll<HTMLElement>('.project-lane')]
+      projectLanes.forEach((lane) => {
+        resizeObserver.observe(lane)
+        lane.addEventListener('scroll', scheduleUpdate, { passive: true })
+      })
+      sourceScroll.addEventListener('scroll', scheduleUpdate, { passive: true })
+      window.addEventListener('resize', scheduleUpdate)
+      scheduleUpdate()
+
+      return () => {
+        if (frame !== null) window.cancelAnimationFrame(frame)
+        sourceObserver.disconnect()
+        targetObservers.forEach((observer) => observer.disconnect())
+        resizeObserver.disconnect()
+        sourceScroll.removeEventListener('scroll', scheduleUpdate)
+        projectScroll?.removeEventListener('scroll', scheduleUpdate)
+        projectLanes.forEach((lane) => lane.removeEventListener('scroll', scheduleUpdate))
+        window.removeEventListener('resize', scheduleUpdate)
+      }
+    }
+
     const eventScroll = tracks?.querySelector('.allocation-lanes .event-scroll')
     const vodScroll = tracks?.querySelector('.vod-scroll')
-    if (!tracks || !eventScroll || !vodScroll) return
+    if (!eventScroll || !vodScroll) return
 
     const vodCards = new Map([...vodScroll.querySelectorAll<HTMLElement>('[data-connector-vod]')]
       .map((card) => [card.dataset.connectorVod, card]))
@@ -216,7 +357,9 @@ function ConnectorOverlay({ tracksRef, events, vods, vodsLoading, eventsLoading,
         width: tracks.clientWidth,
         height: tracks.clientHeight,
         clipTop: Math.max(0, eventScrollRect.top - tracksRect.top),
+        clipRight: 0,
         clipBottom: Math.max(0, tracksRect.bottom - eventScrollRect.bottom),
+        clipLeft: 0,
         paths,
       })
     }
@@ -254,21 +397,55 @@ function ConnectorOverlay({ tracksRef, events, vods, vodsLoading, eventsLoading,
       vodScroll.removeEventListener('scroll', scheduleUpdate)
       window.removeEventListener('resize', scheduleUpdate)
     }
-  }, [tracksRef, events, vods, vodsLoading, eventsLoading, dragTarget])
+  }, [tracksRef, events, vods, videoProjects, storyboardView, vodsLoading, eventsLoading, dragTarget])
 
-  const { width, height, clipTop, clipBottom, paths } = drawing
+  const { width, height, clipTop, clipRight, clipBottom, clipLeft, paths } = drawing
+  const horizontalFadeWidth = 84
+  const horizontalFadeOffset = Math.min(
+    0.2,
+    horizontalFadeWidth / Math.max(1, width - clipLeft - clipRight),
+  )
   return (
     <svg
       className="connector-overlay"
       style={{
-        clipPath: `inset(${clipTop}px 0 ${clipBottom}px 0)`,
+        clipPath: `inset(${clipTop}px ${clipRight}px ${clipBottom}px ${clipLeft}px)`,
         maskImage: `linear-gradient(to bottom, transparent ${clipTop}px, black ${clipTop + 28}px, black calc(100% - ${clipBottom + 28}px), transparent calc(100% - ${clipBottom}px))`,
       }}
       aria-hidden="true"
       viewBox={`0 0 ${width} ${height}`}
       preserveAspectRatio="none"
     >
-      {paths.map(({ id, path, color }) => <path key={id} d={path} stroke={color} />)}
+      {storyboardView && (
+        <defs>
+          <linearGradient
+            id="storyboard-connector-horizontal-fade"
+            gradientUnits="userSpaceOnUse"
+            x1={clipLeft}
+            y1="0"
+            x2={width - clipRight}
+            y2="0"
+          >
+            <stop offset="0%" stopColor="white" stopOpacity="0" />
+            <stop offset={`${horizontalFadeOffset * 100}%`} stopColor="white" stopOpacity="1" />
+            <stop offset={`${(1 - horizontalFadeOffset) * 100}%`} stopColor="white" stopOpacity="1" />
+            <stop offset="100%" stopColor="white" stopOpacity="0" />
+          </linearGradient>
+          <mask
+            id="storyboard-connector-horizontal-mask"
+            maskUnits="userSpaceOnUse"
+            x="0"
+            y="0"
+            width={width}
+            height={height}
+          >
+            <rect width={width} height={height} fill="url(#storyboard-connector-horizontal-fade)" />
+          </mask>
+        </defs>
+      )}
+      <g mask={storyboardView ? 'url(#storyboard-connector-horizontal-mask)' : undefined}>
+        {paths.map(({ id, path, color }) => <path key={id} d={path} stroke={color} />)}
+      </g>
     </svg>
   )
 }
@@ -277,6 +454,7 @@ function App() {
   const [channels, setChannels] = useState<Channel[]>([])
   const [vods, setVods] = useState<Vod[]>([])
   const [events, setEvents] = useState<LoreEvent[]>([])
+  const [videoProjects, setVideoProjects] = useState<VideoProject[]>([])
   const [projectDirectory, setProjectDirectory] = useState(getStoredProjectDirectory)
   const [directoryDraft, setDirectoryDraft] = useState(projectDirectory)
   const [legacyGeminiApiKey, setLegacyGeminiApiKey] = useState(getStoredGeminiApiKey)
@@ -301,6 +479,16 @@ function App() {
   const [vodsLoadError, setVodsLoadError] = useState('')
   const [loadedEventsDirectory, setLoadedEventsDirectory] = useState('')
   const [eventsLoadError, setEventsLoadError] = useState('')
+  const [loadedVideoProjectsDirectory, setLoadedVideoProjectsDirectory] = useState('')
+  const [videoProjectsLoadError, setVideoProjectsLoadError] = useState('')
+  const [videoProjectSaving, setVideoProjectSaving] = useState(false)
+  const [storyboardSaving, setStoryboardSaving] = useState(false)
+  const [storyboardError, setStoryboardError] = useState('')
+  const [storyboardView, setStoryboardView] = useState(false)
+  const [videoProjectFormOpen, setVideoProjectFormOpen] = useState(false)
+  const [videoProjectNameDraft, setVideoProjectNameDraft] = useState('')
+  const [videoProjectTypeDraft, setVideoProjectTypeDraft] = useState<VideoProject['projectType']>('Storyline')
+  const [storyboardDrag, setStoryboardDrag] = useState<{ eventID: string; sourceProjectID: string | null } | null>(null)
   const [extractingVideoID, setExtractingVideoID] = useState<string | null>(null)
   const [eventExtractionError, setEventExtractionError] = useState('')
   const [eventExtractionNotice, setEventExtractionNotice] = useState('')
@@ -328,9 +516,15 @@ function App() {
   const channelsLoading = Boolean(projectDirectory) && loadedChannelsDirectory !== projectDirectory && !channelsLoadError
   const vodsLoading = Boolean(projectDirectory) && loadedVodsDirectory !== projectDirectory && !vodsLoadError
   const eventsLoading = Boolean(projectDirectory) && loadedEventsDirectory !== projectDirectory && !eventsLoadError
-  const eventWriteInProgress = eventSaving || Boolean(extractingVideoID)
-  const eventWritesDisabled = eventWriteInProgress || eventsLoading || Boolean(eventsLoadError) || !projectDirectory
+  const videoProjectsLoading = Boolean(projectDirectory) &&
+    loadedVideoProjectsDirectory !== projectDirectory && !videoProjectsLoadError
+  const eventWriteInProgress = eventSaving || Boolean(extractingVideoID) || storyboardSaving || videoProjectSaving
+  const eventWritesDisabled = eventWriteInProgress || storyboardSaving || videoProjectSaving ||
+    eventsLoading || Boolean(eventsLoadError) || videoProjectsLoading || Boolean(videoProjectsLoadError) || !projectDirectory
+  const storyboardWritesDisabled = eventWritesDisabled || videoProjectsLoading ||
+    Boolean(videoProjectsLoadError) || !projectDirectory
   const vodsById = useMemo(() => new Map(vods.map((vod) => [vod.videoID, vod])), [vods])
+  const eventsById = useMemo(() => new Map(events.map((event) => [event.eventID, event])), [events])
   const vodIdsWithEvents = useMemo(() => new Set(
     events.flatMap((event) => event.sourceType === 'VOD' && event.vodId ? [event.vodId] : []),
   ), [events])
@@ -356,6 +550,28 @@ function App() {
       })
       .catch((error: unknown) => {
         if (isCurrent) setChannelsLoadError(error instanceof Error ? error.message : 'Unable to load channels.')
+      })
+
+    return () => {
+      isCurrent = false
+    }
+  }, [projectDirectory])
+
+  useEffect(() => {
+    if (!projectDirectory) return
+
+    let isCurrent = true
+    loadProjects(projectDirectory)
+      .then((storedProjects) => {
+        if (isCurrent) {
+          setVideoProjects(storedProjects)
+          setLoadedVideoProjectsDirectory(projectDirectory)
+        }
+      })
+      .catch((error: unknown) => {
+        if (isCurrent) {
+          setVideoProjectsLoadError(error instanceof Error ? error.message : 'Unable to load video projects.')
+        }
       })
 
     return () => {
@@ -468,12 +684,15 @@ function App() {
     setChannels([])
     setVods([])
     setEvents([])
+    setVideoProjects([])
     setLoadedChannelsDirectory('')
     setLoadedVodsDirectory('')
     setLoadedEventsDirectory('')
+    setLoadedVideoProjectsDirectory('')
     setChannelsLoadError('')
     setVodsLoadError('')
     setEventsLoadError('')
+    setVideoProjectsLoadError('')
     setVodsFetchError('')
     setVodsFetchNotice('')
     setEventExtractionError('')
@@ -494,12 +713,15 @@ function App() {
     setChannels([])
     setVods([])
     setEvents([])
+    setVideoProjects([])
     setLoadedChannelsDirectory('')
     setLoadedVodsDirectory('')
     setLoadedEventsDirectory('')
+    setLoadedVideoProjectsDirectory('')
     setChannelsLoadError('')
     setVodsLoadError('')
     setEventsLoadError('')
+    setVideoProjectsLoadError('')
     setVodsFetchError('')
     setVodsFetchNotice('')
     setEventExtractionError('')
@@ -652,11 +874,16 @@ function App() {
         ...events.filter((event) => !(event.sourceType === 'VOD' && event.vodId === vod.videoID)),
         ...result.events,
       ]))
+      const eventIDs = new Set(updatedEvents.map((event) => event.eventID))
+      const updatedProjects = videoProjects.map((project) => ({
+        ...project,
+        eventIDs: project.eventIDs.filter((eventID) => eventIDs.has(eventID)),
+      }))
+      const synchronizedEvents = syncEventProjectAllocations(updatedEvents, updatedProjects)
       const updatedVods = vods.map((item) =>
         item.videoID === vod.videoID ? { ...item, extractedEvents: true } : item,
       )
-      await saveEvents(projectDirectory, updatedEvents)
-      setEvents(updatedEvents)
+      if (!await saveStoryboardChanges(updatedProjects, synchronizedEvents)) return
       await saveVods(projectDirectory, updatedVods)
       setVods(updatedVods)
       setEventExtractionNotice(
@@ -673,11 +900,23 @@ function App() {
 
   const saveEventChanges = async (updatedEvents: LoreEvent[]) => {
     if (eventWritesDisabled) return false
+    const eventIDs = new Set(updatedEvents.map((event) => event.eventID))
+    const updatedProjects = videoProjects.map((project) => {
+      const eventIDsInProject = project.eventIDs.filter((eventID) => eventIDs.has(eventID))
+      return eventIDsInProject.length === project.eventIDs.length ? project : { ...project, eventIDs: eventIDsInProject }
+    })
+    const synchronizedEvents = syncEventProjectAllocations(updatedEvents, updatedProjects)
+    if (updatedProjects.some((project, index) => project !== videoProjects[index]) ||
+      synchronizedEvents.some((item, index) => item !== updatedEvents[index])) {
+      return saveStoryboardChanges(updatedProjects, synchronizedEvents)
+    }
+
     setEventSaving(true)
     setEventSaveError('')
     try {
       await saveEvents(projectDirectory, updatedEvents)
       setEvents(updatedEvents)
+      eventsRef.current = updatedEvents
       return true
     } catch (error) {
       setEventSaveError(error instanceof Error ? error.message : 'Unable to save event changes.')
@@ -685,6 +924,113 @@ function App() {
     } finally {
       setEventSaving(false)
     }
+  }
+
+  const saveStoryboardChanges = async (updatedProjects: VideoProject[], updatedEvents: LoreEvent[]) => {
+    setStoryboardSaving(true)
+    setStoryboardError('')
+    let eventsSaved = false
+    try {
+      await saveEvents(projectDirectory, updatedEvents)
+      eventsSaved = true
+      await saveProjects(projectDirectory, updatedProjects)
+      setEvents(updatedEvents)
+      eventsRef.current = updatedEvents
+      setVideoProjects(updatedProjects)
+      return true
+    } catch (error) {
+      let message = error instanceof Error ? error.message : 'Unable to save storyboard changes.'
+      if (eventsSaved) {
+        try {
+          await saveEvents(projectDirectory, events)
+        } catch (rollbackError) {
+          const rollbackMessage = rollbackError instanceof Error ? rollbackError.message : 'Unable to restore the previous events.'
+          message = `${message} The previous event data could not be restored: ${rollbackMessage}`
+        }
+      }
+      setStoryboardError(message)
+      setEventSaveError(message)
+      return false
+    } finally {
+      setStoryboardSaving(false)
+    }
+  }
+
+  const createVideoProject = async (submitEvent: FormEvent<HTMLFormElement>) => {
+    submitEvent.preventDefault()
+    const projectName = videoProjectNameDraft.trim()
+    if (!projectName) {
+      setStoryboardError('Enter a name for the video project.')
+      return
+    }
+    if (videoProjects.some((project) => project.projectName.toLocaleLowerCase() === projectName.toLocaleLowerCase())) {
+      setStoryboardError('A video project with that name already exists.')
+      return
+    }
+    const project: VideoProject = {
+      projectID: `video-${crypto.randomUUID()}`,
+      projectName,
+      projectType: videoProjectTypeDraft,
+      eventIDs: [],
+    }
+    const updatedProjects = [...videoProjects, project]
+    setVideoProjectSaving(true)
+    setStoryboardError('')
+    try {
+      await saveProjects(projectDirectory, updatedProjects)
+      setVideoProjects(updatedProjects)
+      setVideoProjectNameDraft('')
+      setVideoProjectFormOpen(false)
+    } catch (error) {
+      setStoryboardError(error instanceof Error ? error.message : 'Unable to create the video project.')
+    } finally {
+      setVideoProjectSaving(false)
+    }
+  }
+
+  const dropStoryboardEvent = async (
+    dropEvent: ReactDragEvent<HTMLElement>,
+    destinationProjectID: string | null,
+    destinationIndex?: number,
+  ) => {
+    dropEvent.preventDefault()
+    dropEvent.stopPropagation()
+    const transferEventID = dropEvent.dataTransfer.getData('text/plain')
+    const transferProjectID = dropEvent.dataTransfer.getData('application/x-loremanor-source-project')
+    const draggedEventID = storyboardDrag?.eventID ?? transferEventID
+    const sourceProjectID = storyboardDrag ? storyboardDrag.sourceProjectID : transferProjectID || null
+    setStoryboardDrag(null)
+    if (!draggedEventID || storyboardWritesDisabled) return
+
+    const updatedProjects = videoProjects.map((project) => {
+      const originalIndex = project.eventIDs.indexOf(draggedEventID)
+      const insertionIndex = destinationIndex !== undefined &&
+        sourceProjectID === destinationProjectID &&
+        originalIndex >= 0 &&
+        originalIndex < destinationIndex
+        ? destinationIndex - 1
+        : destinationIndex
+      let eventIDs = project.eventIDs.filter((eventID) =>
+        !(project.projectID === sourceProjectID && eventID === draggedEventID),
+      )
+      if (project.projectID === destinationProjectID && !eventIDs.includes(draggedEventID)) {
+        const index = insertionIndex === undefined ? eventIDs.length : Math.max(0, Math.min(insertionIndex, eventIDs.length))
+        eventIDs = [...eventIDs.slice(0, index), draggedEventID, ...eventIDs.slice(index)]
+      } else if (project.projectID === destinationProjectID && insertionIndex !== undefined) {
+        const currentIndex = eventIDs.indexOf(draggedEventID)
+        if (currentIndex >= 0) {
+          eventIDs = eventIDs.filter((eventID) => eventID !== draggedEventID)
+          const index = Math.max(0, Math.min(insertionIndex, eventIDs.length))
+          eventIDs = [...eventIDs.slice(0, index), draggedEventID, ...eventIDs.slice(index)]
+        }
+      }
+      const unchanged = eventIDs.length === project.eventIDs.length &&
+        eventIDs.every((eventID, index) => eventID === project.eventIDs[index])
+      return unchanged ? project : { ...project, eventIDs }
+    })
+    if (updatedProjects.every((project, index) => project === videoProjects[index])) return
+    const updatedEvents = syncEventProjectAllocations(events, updatedProjects)
+    await saveStoryboardChanges(updatedProjects, updatedEvents)
   }
 
   const openAddEventDialog = (above?: LoreEvent, below?: LoreEvent) => {
@@ -751,14 +1097,19 @@ function App() {
       const updatedEvents = events.filter(
         (item) => !(item.sourceType === 'VOD' && item.vodId === eventDialog.videoID),
       )
+      const eventIDs = new Set(updatedEvents.map((item) => item.eventID))
+      const updatedProjects = videoProjects.map((project) => ({
+        ...project,
+        eventIDs: project.eventIDs.filter((eventID) => eventIDs.has(eventID)),
+      }))
+      const synchronizedEvents = syncEventProjectAllocations(updatedEvents, updatedProjects)
       const updatedVods = vods.map((vod) =>
         vod.videoID === eventDialog.videoID ? { ...vod, extractedEvents: false } : vod,
       )
       setEventSaving(true)
       setEventSaveError('')
       try {
-        await saveEvents(projectDirectory, updatedEvents)
-        setEvents(updatedEvents)
+        if (!await saveStoryboardChanges(updatedProjects, synchronizedEvents)) return
         await saveVods(projectDirectory, updatedVods)
         setVods(updatedVods)
         eventDialogRef.current?.close()
@@ -966,7 +1317,12 @@ function App() {
     }
   }
 
-  const renderEventCard = (event: LoreEvent, placeholder = false) => {
+  const renderEventCard = (
+    event: LoreEvent,
+    placeholder = false,
+    compact = false,
+    sourceProjectID: string | null = null,
+  ) => {
     const vod = event.vodId ? vodsById.get(event.vodId) : undefined
     const span = getEventSpan(event)
     const displayedSpan = span
@@ -977,15 +1333,26 @@ function App() {
     return (
       <article
         data-connector-event={placeholder ? undefined : event.eventID}
+        data-storyboard-source-event={compact && sourceProjectID === null ? event.eventID : undefined}
+        data-storyboard-project-event={compact && sourceProjectID !== null ? event.eventID : undefined}
+        data-storyboard-project-id={compact && sourceProjectID !== null ? sourceProjectID : undefined}
         aria-hidden={placeholder || undefined}
-        className={`event-card allocated-event${placeholder ? ' event-card-placeholder' : ''}${isManual ? ' manual-event' : ''}${isDragging ? ' dragging-preview' : ''}`}
+        className={`event-card allocated-event${placeholder ? ' event-card-placeholder' : ''}${isManual ? ' manual-event' : ''}${isDragging ? ' dragging-preview' : ''}${compact ? ' storyboard-event-card' : ''}`}
         tabIndex={placeholder || !isManual ? undefined : 0}
-        onPointerDown={placeholder || !isManual ? undefined : (pointer) => startEventDrag(pointer, event)}
-        onClick={placeholder || !isManual ? undefined : (click) => {
+        draggable={compact && !placeholder && !storyboardWritesDisabled}
+        onDragStart={compact && !placeholder ? (dragEvent) => {
+          setStoryboardDrag({ eventID: event.eventID, sourceProjectID })
+          dragEvent.dataTransfer.effectAllowed = 'move'
+          dragEvent.dataTransfer.setData('text/plain', event.eventID)
+          dragEvent.dataTransfer.setData('application/x-loremanor-source-project', sourceProjectID ?? '')
+        } : undefined}
+        onDragEnd={compact ? () => setStoryboardDrag(null) : undefined}
+        onPointerDown={placeholder || compact || !isManual ? undefined : (pointer) => startEventDrag(pointer, event)}
+        onClick={placeholder || compact || !isManual ? undefined : (click) => {
           if ((click.target as HTMLElement).closest('button, a, input, textarea, select, video, .event-resize-handle')) return
           click.currentTarget.focus()
         }}
-        onPaste={placeholder || !isManual ? undefined : (pasteEvent) => void pasteImageToEvent(pasteEvent, event)}
+        onPaste={placeholder || compact || !isManual ? undefined : (pasteEvent) => void pasteImageToEvent(pasteEvent, event)}
         style={{
           ...(event.sourceType === 'VOD' && event.vodId ? { borderLeft: `4px solid ${getVodColor(event.vodId)}` } : {}),
           ...(vod?.thumbnailURL ? {
@@ -1013,7 +1380,7 @@ function App() {
             )}
           </div>
         )}
-        {isManual && !placeholder && (
+        {isManual && !placeholder && !compact && (
           <p className="event-card-paste-hint">
             Focus this card and paste an image to attach or replace media.
           </p>
@@ -1090,8 +1457,8 @@ function App() {
             </button>
           </div>
         </div>
-        {!placeholder && displayedSpan !== 'devlog' && renderResizeHandle(event, 'left')}
-        {!placeholder && displayedSpan !== 'story' && renderResizeHandle(event, 'right')}
+        {!placeholder && !compact && displayedSpan !== 'devlog' && renderResizeHandle(event, 'left')}
+        {!placeholder && !compact && displayedSpan !== 'story' && renderResizeHandle(event, 'right')}
       </article>
     )
   }
@@ -1125,10 +1492,10 @@ function App() {
           )}
         </div>
         <div className="topbar-actions">
-          <button className="secondary-button" type="button">
+          <button className="secondary-button" type="button" onClick={() => setStoryboardView(true)}>
             <span className="folder-icon" aria-hidden="true">⌑</span>
             Projects
-            <span className="count">0</span>
+            <span className="count">{videoProjects.length}</span>
           </button>
           <button className="icon-button" type="button" aria-label="Settings" onClick={openSettings}>⚙</button>
         </div>
@@ -1139,6 +1506,8 @@ function App() {
           tracksRef={tracksRef}
           events={events}
           vods={vods}
+          videoProjects={videoProjects}
+          storyboardView={storyboardView}
           vodsLoading={vodsLoading}
           eventsLoading={eventsLoading}
           dragTarget={dragState?.targetIndex}
@@ -1266,10 +1635,28 @@ function App() {
         <section className="track events-track" aria-labelledby="events-heading">
           <div className="track-header events-header">
             <div>
-              <p className="track-kicker">Timeline</p>
-              <h1 id="events-heading">Events</h1>
+              <p className="track-kicker">{storyboardView ? 'Video planning' : 'Timeline'}</p>
+              <h1 id="events-heading">{storyboardView ? 'Storyboard' : 'Events'}</h1>
             </div>
             <div className="event-actions">
+              <div className="view-toggle-group" role="group" aria-label="Event view">
+                <button
+                  type="button"
+                  className={`view-toggle${!storyboardView ? ' active' : ''}`}
+                  aria-pressed={!storyboardView}
+                  onClick={() => setStoryboardView(false)}
+                >
+                  Timeline
+                </button>
+                <button
+                  type="button"
+                  className={`view-toggle${storyboardView ? ' active' : ''}`}
+                  aria-pressed={storyboardView}
+                  onClick={() => setStoryboardView(true)}
+                >
+                  Storyboard
+                </button>
+              </div>
               <button
                 className="add-event-button"
                 type="button"
@@ -1285,6 +1672,141 @@ function App() {
           {eventSaveError && !eventDialog && (
             <p className="field-error event-save-error" role="alert">{eventSaveError}</p>
           )}
+          {storyboardView ? (
+            <div className="storyboard-content">
+              {storyboardError && <p className="field-error storyboard-error" role="alert">{storyboardError}</p>}
+              <div className="storyboard-toolbar">
+                <div>
+                  <strong>Event library</strong>
+                  <span>Chronological · drag moments into a video row</span>
+                </div>
+                <button
+                  type="button"
+                  className="add-button storyboard-add-project"
+                  onClick={() => {
+                    setStoryboardError('')
+                    setVideoProjectFormOpen((isOpen) => !isOpen)
+                  }}
+                  disabled={storyboardWritesDisabled}
+                >
+                  <span aria-hidden="true">+</span>
+                  New video
+                </button>
+              </div>
+              {videoProjectFormOpen && (
+                <form className="storyboard-project-form" onSubmit={(submitEvent) => void createVideoProject(submitEvent)}>
+                  <label>
+                    Video name
+                    <input
+                      value={videoProjectNameDraft}
+                      onChange={(changeEvent) => setVideoProjectNameDraft(changeEvent.target.value)}
+                      placeholder="e.g. The beginning"
+                      disabled={videoProjectSaving}
+                      autoFocus
+                      required
+                    />
+                  </label>
+                  <label>
+                    Type
+                    <select
+                      value={videoProjectTypeDraft}
+                      onChange={(changeEvent) => setVideoProjectTypeDraft(changeEvent.target.value as VideoProject['projectType'])}
+                      disabled={videoProjectSaving}
+                    >
+                      <option value="Storyline">Storyline</option>
+                      <option value="Devlog">Devlog</option>
+                    </select>
+                  </label>
+                  <button className="save-button" type="submit" disabled={storyboardWritesDisabled}>
+                    {videoProjectSaving ? 'Saving…' : 'Create video'}
+                  </button>
+                  <button
+                    className="clear-button"
+                    type="button"
+                    onClick={() => setVideoProjectFormOpen(false)}
+                    disabled={videoProjectSaving}
+                  >
+                    Cancel
+                  </button>
+                </form>
+              )}
+              <div className="storyboard-source-row">
+                <div
+                  className="storyboard-lane-scroll"
+                  onDragOver={(dragEvent) => dragEvent.preventDefault()}
+                  onDrop={(dropEvent) => void dropStoryboardEvent(dropEvent, null)}
+                >
+                  {eventsLoading ? (
+                    <p className="storyboard-message">Loading events…</p>
+                  ) : eventsLoadError ? (
+                    <p className="storyboard-message field-error" role="alert">{eventsLoadError}</p>
+                  ) : events.length === 0 ? (
+                    <p className="storyboard-message">Extracted and manually added events will appear here.</p>
+                  ) : (
+                    <div className="storyboard-card-row">
+                      {sortEventsOldestFirst(events).map((event) => (
+                        <div
+                          className="storyboard-card-shell"
+                          key={event.eventID}
+                          onDragOver={(dragEvent) => dragEvent.preventDefault()}
+                          onDrop={(dropEvent) => void dropStoryboardEvent(dropEvent, null)}
+                        >
+                          {renderEventCard(event, false, true)}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+              <div className="storyboard-projects">
+                {videoProjectsLoading ? (
+                  <p className="storyboard-message">Loading video projects…</p>
+                ) : videoProjectsLoadError ? (
+                  <p className="storyboard-message field-error" role="alert">{videoProjectsLoadError}</p>
+                ) : videoProjects.length === 0 ? (
+                  <div className="storyboard-empty">
+                    <h2>No video rows yet</h2>
+                    <p>Create a video project, then drag events from the library into its row.</p>
+                  </div>
+                ) : videoProjects.map((videoProject) => {
+                  const projectEvents = videoProject.eventIDs
+                    .map((eventID) => eventsById.get(eventID))
+                    .filter((event): event is LoreEvent => Boolean(event))
+                  return (
+                    <section className="storyboard-project-row" key={videoProject.projectID}>
+                      <div className="storyboard-project-heading">
+                        <strong>{videoProject.projectName}</strong>
+                        <span>{videoProject.projectType}</span>
+                        <span className="count">{projectEvents.length}</span>
+                      </div>
+                      <div
+                        className={`storyboard-lane-scroll project-lane${storyboardDrag ? ' accepting-drops' : ''}`}
+                        onDragOver={(dragEvent) => dragEvent.preventDefault()}
+                        onDrop={(dropEvent) => void dropStoryboardEvent(dropEvent, videoProject.projectID)}
+                      >
+                        {projectEvents.length === 0 ? (
+                          <p className="storyboard-message">Drop events here to start this video.</p>
+                        ) : (
+                          <div className="storyboard-card-row">
+                            {projectEvents.map((event, index) => (
+                              <div
+                                className="storyboard-card-shell"
+                                key={`${videoProject.projectID}-${event.eventID}`}
+                                onDragOver={(dragEvent) => dragEvent.preventDefault()}
+                                onDrop={(dropEvent) => void dropStoryboardEvent(dropEvent, videoProject.projectID, index)}
+                              >
+                                {renderEventCard(event, false, true, videoProject.projectID)}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </section>
+                  )
+                })}
+              </div>
+            </div>
+          ) : (
           <div className="events-content">
             <div className="allocation-column allocation-lanes" aria-label="Event allocation lanes" role="group">
               <div className="allocation-headers">
@@ -1366,6 +1888,7 @@ function App() {
               </div>
             </div>
           </div>
+          )}
         </section>
       </div>
 

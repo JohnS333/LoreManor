@@ -187,6 +187,13 @@ requests to Express on port `3001`.
   The card's Story/Devlog membership is saved in `allocatedTracks` in `events.json`.
 - Video projects are an optional grouping layer. A project has a project type of
   **Storyline** or **Devlog** and contains references to event IDs.
+- The Events panel has a **Storyboard** view alongside the chronological
+  allocation timeline. Its event library runs oldest-to-newest from left to
+  right with horizontal scrolling. Create a Storyline or Devlog video project,
+  then drag events into its row and reorder them to define that video's sequence.
+  Drag a project event back to the event library to remove it from that project.
+  Project order is saved in `videoprojects.json`; each event's
+  `projectAllocations` is kept in sync in `events.json`.
 - The initial frontend state is empty until channel information is fetched or
   persistence JSON files exist. The UI must not invent sample channels, VODs,
   events, or projects.

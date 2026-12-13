@@ -197,8 +197,9 @@ requests to Express on port `3001`.
 - The initial frontend state is empty until channel information is fetched or
   persistence JSON files exist. The UI must not invent sample channels, VODs,
   events, or projects.
-- The Settings dialog stores the active project's absolute Windows directory in
-  browser local storage. The directory can be updated or cleared from the same dialog.
+- When no directory preference exists, the Settings dialog defaults to
+  `B:\OneDrive\Minecraft Stuff\Youtubing\LoreManor\GLMC`. A saved directory
+  overrides this default, and **Clear** persists an empty selection.
 - Domain data is persisted through `PUT /api/persistence/:collection`. Supported
   collections map to `channels.json`, `vods.json`, `events.json`,
   `allocation-tracks.json`, and `videoprojects.json` in the active project directory.

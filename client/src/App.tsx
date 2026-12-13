@@ -4,6 +4,7 @@ import { attachManualEventImage, fetchChannelVods, fetchVodEvents, getGeminiApiK
 import './App.css'
 
 const PROJECT_DIRECTORY_STORAGE_KEY = 'loreManor.projectDirectory'
+const DEFAULT_PROJECT_DIRECTORY = 'B:\\OneDrive\\Minecraft Stuff\\Youtubing\\LoreManor\\GLMC'
 const GEMINI_API_KEY_STORAGE_KEY = 'loreManor.geminiApiKey'
 const EVENT_LANES = ['Devlog', 'Story'] as const
 const EVENT_SPANS = {
@@ -28,7 +29,7 @@ const ensureEventAllocation = (event: LoreEvent): LoreEvent => {
 
 const normalizeEventAllocations = (events: LoreEvent[]) => events.map(ensureEventAllocation)
 
-const getStoredProjectDirectory = () => localStorage.getItem(PROJECT_DIRECTORY_STORAGE_KEY) ?? ''
+const getStoredProjectDirectory = () => localStorage.getItem(PROJECT_DIRECTORY_STORAGE_KEY) ?? DEFAULT_PROJECT_DIRECTORY
 const getStoredGeminiApiKey = () => localStorage.getItem(GEMINI_API_KEY_STORAGE_KEY) ?? ''
 const getProjectName = (directory: string) => directory.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || directory
 
@@ -708,7 +709,7 @@ function App() {
 
   const clearProjectDirectory = () => {
     if (eventWriteInProgress) return
-    localStorage.removeItem(PROJECT_DIRECTORY_STORAGE_KEY)
+    localStorage.setItem(PROJECT_DIRECTORY_STORAGE_KEY, '')
     setProjectDirectory('')
     setChannels([])
     setVods([])

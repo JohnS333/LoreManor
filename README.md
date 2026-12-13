@@ -191,6 +191,8 @@ requests to Express on port `3001`.
   allocation timeline. Its event library runs oldest-to-newest from left to
   right with horizontal scrolling. Create a Storyline or Devlog video project,
   then drag events into its row and reorder them to define that video's sequence.
+  Edit a video's title from its storyboard row; title changes are saved in
+  `videoprojects.json`.
   Drag a project event back to the event library to remove it from that project.
   Project order is saved in `videoprojects.json`; each event's
   `projectAllocations` is kept in sync in `events.json`.

@@ -488,6 +488,8 @@ function App() {
   const [storyboardView, setStoryboardView] = useState(false)
   const [videoProjectFormOpen, setVideoProjectFormOpen] = useState(false)
   const [videoProjectNameDraft, setVideoProjectNameDraft] = useState('')
+  const [editingVideoProjectID, setEditingVideoProjectID] = useState<string | null>(null)
+  const [videoProjectTitleDraft, setVideoProjectTitleDraft] = useState('')
   const [videoProjectTypeDraft, setVideoProjectTypeDraft] = useState<VideoProject['projectType']>('Storyline')
   const [storyboardDrag, setStoryboardDrag] = useState<{ eventID: string; sourceProjectID: string | null } | null>(null)
   const [extractingVideoID, setExtractingVideoID] = useState<string | null>(null)
@@ -984,6 +986,46 @@ function App() {
       setVideoProjectFormOpen(false)
     } catch (error) {
       setStoryboardError(error instanceof Error ? error.message : 'Unable to create the video project.')
+    } finally {
+      setVideoProjectSaving(false)
+    }
+  }
+
+  const saveVideoProjectTitle = async (
+    submitEvent: FormEvent<HTMLFormElement>,
+    videoProject: VideoProject,
+  ) => {
+    submitEvent.preventDefault()
+    const projectName = videoProjectTitleDraft.trim()
+    if (!projectName) {
+      setStoryboardError('Enter a name for the video project.')
+      return
+    }
+    if (videoProjects.some((project) =>
+      project.projectID !== videoProject.projectID &&
+      project.projectName.toLocaleLowerCase() === projectName.toLocaleLowerCase()
+    )) {
+      setStoryboardError('A video project with that name already exists.')
+      return
+    }
+    if (projectName === videoProject.projectName) {
+      setEditingVideoProjectID(null)
+      setVideoProjectTitleDraft('')
+      return
+    }
+
+    const updatedProjects = videoProjects.map((project) =>
+      project.projectID === videoProject.projectID ? { ...project, projectName } : project
+    )
+    setVideoProjectSaving(true)
+    setStoryboardError('')
+    try {
+      await saveProjects(projectDirectory, updatedProjects)
+      setVideoProjects(updatedProjects)
+      setEditingVideoProjectID(null)
+      setVideoProjectTitleDraft('')
+    } catch (error) {
+      setStoryboardError(error instanceof Error ? error.message : 'Unable to rename the video project.')
     } finally {
       setVideoProjectSaving(false)
     }
@@ -1776,7 +1818,52 @@ function App() {
                   return (
                     <section className="storyboard-project-row" key={videoProject.projectID}>
                       <div className="storyboard-project-heading">
-                        <strong>{videoProject.projectName}</strong>
+                        {editingVideoProjectID === videoProject.projectID ? (
+                          <form
+                            className="storyboard-project-title-form"
+                            onSubmit={(submitEvent) => void saveVideoProjectTitle(submitEvent, videoProject)}
+                          >
+                            <input
+                              aria-label={`Title for ${videoProject.projectName}`}
+                              value={videoProjectTitleDraft}
+                              onChange={(changeEvent) => setVideoProjectTitleDraft(changeEvent.target.value)}
+                              disabled={videoProjectSaving}
+                              autoFocus
+                              required
+                            />
+                            <button className="save-button" type="submit" disabled={storyboardWritesDisabled}>
+                              {videoProjectSaving ? 'Saving…' : 'Save'}
+                            </button>
+                            <button
+                              className="clear-button"
+                              type="button"
+                              onClick={() => {
+                                setEditingVideoProjectID(null)
+                                setVideoProjectTitleDraft('')
+                              }}
+                              disabled={videoProjectSaving}
+                            >
+                              Cancel
+                            </button>
+                          </form>
+                        ) : (
+                          <>
+                            <strong>{videoProject.projectName}</strong>
+                            <button
+                              className="secondary-button storyboard-project-edit-title"
+                              type="button"
+                              aria-label={`Edit title for ${videoProject.projectName}`}
+                              onClick={() => {
+                                setStoryboardError('')
+                                setVideoProjectTitleDraft(videoProject.projectName)
+                                setEditingVideoProjectID(videoProject.projectID)
+                              }}
+                              disabled={storyboardWritesDisabled}
+                            >
+                              Edit title
+                            </button>
+                          </>
+                        )}
                         <span>{videoProject.projectType}</span>
                         <span className="count">{projectEvents.length}</span>
                       </div>

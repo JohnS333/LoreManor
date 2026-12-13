@@ -1262,6 +1262,47 @@ button:focus-visible {
   margin-left: auto;
 }
 
+.storyboard-project-edit-title {
+  height: 26px;
+  padding: 0 7px;
+  border-radius: 5px;
+  font-size: 10px;
+}
+
+.storyboard-project-title-form {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.storyboard-project-title-form input {
+  width: 100%;
+  min-width: 0;
+  height: 26px;
+  padding: 0 6px;
+  border: 1px solid var(--line-warm);
+  border-radius: 5px;
+  background: var(--night-soft);
+  color: var(--text);
+  font: inherit;
+  font-size: 11px;
+}
+
+.storyboard-project-title-form input:focus-visible {
+  outline: 1px solid var(--gold);
+  outline-offset: 1px;
+}
+
+.storyboard-project-title-form .save-button,
+.storyboard-project-title-form .clear-button {
+  height: 26px;
+  flex: 0 0 auto;
+  padding: 0 7px;
+  font-size: 10px;
+}
+
 .project-lane {
   border-style: dashed;
   transition: border-color 160ms ease, background 160ms ease;

@@ -1081,7 +1081,9 @@ function App() {
     setEventSaveError('')
     setDescriptionDraft('')
     setFilepathDraft('')
-    setEventDialog({ mode: 'add', datetime: computeInsertionDatetime(above, below) })
+    const datetime = computeInsertionDatetime(above, below)
+    setDatetimeDraft(getLocalDatetimeInputValue(datetime))
+    setEventDialog({ mode: 'add', datetime })
   }
 
   const openEventDialog = (mode: 'edit' | 'delete', event: LoreEvent) => {
@@ -1105,7 +1107,9 @@ function App() {
     : undefined
 
   useLayoutEffect(() => {
-    if (eventDialog) eventDialogRef.current?.showModal()
+    if (!eventDialog) return
+    eventDialogRef.current?.showModal()
+    if (eventDialog.mode === 'add') descriptionInputRef.current?.focus()
   }, [eventDialog])
 
   const submitEventDialog = async (event: FormEvent<HTMLFormElement>) => {
@@ -1127,7 +1131,14 @@ function App() {
       return
     }
     let updatedDatetime: string | undefined
-    if (editedEvent?.sourceType === 'manual' && datetimeDraft !== null &&
+    if (eventDialog.mode === 'add') {
+      const timestamp = Date.parse(datetimeDraft ?? getLocalDatetimeInputValue(eventDialog.datetime))
+      if (!Number.isFinite(timestamp)) {
+        setEventSaveError('Enter a valid date and time.')
+        return
+      }
+      updatedDatetime = new Date(timestamp).toISOString()
+    } else if (editedEvent?.sourceType === 'manual' && datetimeDraft !== null &&
       datetimeDraft !== getLocalDatetimeInputValue(editedEvent.datetime)) {
       const timestamp = Date.parse(datetimeDraft)
       if (!Number.isFinite(timestamp)) {
@@ -1170,7 +1181,7 @@ function App() {
           eventID: `manual-${crypto.randomUUID()}`,
           sourceType: 'manual',
           vodId: null,
-          datetime: eventDialog.datetime,
+          datetime: updatedDatetime ?? eventDialog.datetime,
           starttime: '',
           endtime: '',
           description,
@@ -2084,21 +2095,27 @@ function App() {
           <form className="settings-form" onSubmit={(event) => void submitEventDialog(event)}>
             {eventDialog.mode === 'add' || eventDialog.mode === 'edit' ? (
               <>
-                {eventDialog.mode === 'add' && (
-                  <p className="field-description">
-                    Starting time:{' '}
-                    <time dateTime={eventDialog.datetime}>
-                      {new Date(eventDialog.datetime).toLocaleDateString()} · {new Date(eventDialog.datetime).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}
-                    </time>
-                  </p>
-                )}
-                {editedEvent?.sourceType === 'manual' && (
+                <label htmlFor="event-description">Description</label>
+                <textarea
+                  id="event-description"
+                  ref={descriptionInputRef}
+                  rows={5}
+                  defaultValue={descriptionDraft}
+                  disabled={eventSaving}
+                  onPaste={eventDialog.mode === 'add' || editedEvent?.sourceType === 'manual'
+                    ? (pasteEvent) => void pasteImageToEvent(pasteEvent)
+                    : undefined}
+                  required
+                />
+                {(eventDialog.mode === 'add' || editedEvent?.sourceType === 'manual') && (
                   <>
                     <label htmlFor="event-datetime">Date and time</label>
                     <input
                       id="event-datetime"
                       type="datetime-local"
-                      value={datetimeDraft ?? getLocalDatetimeInputValue(editedEvent.datetime)}
+                      value={datetimeDraft ?? getLocalDatetimeInputValue(
+                        eventDialog.mode === 'add' ? eventDialog.datetime : editedEvent?.datetime ?? null,
+                      )}
                       disabled={eventSaving}
                       onChange={(event) => setDatetimeDraft(event.target.value)}
                     />
@@ -2121,18 +2138,6 @@ function App() {
                     </p>
                   </>
                 )}
-                <label htmlFor="event-description">Description</label>
-                <textarea
-                  id="event-description"
-                  ref={descriptionInputRef}
-                  rows={5}
-                  defaultValue={descriptionDraft}
-                  disabled={eventSaving}
-                  onPaste={eventDialog.mode === 'add' || editedEvent?.sourceType === 'manual'
-                    ? (pasteEvent) => void pasteImageToEvent(pasteEvent)
-                    : undefined}
-                  required
-                />
               </>
             ) : eventDialog.mode === 'delete-vod-events' ? (
               <p className="field-description">

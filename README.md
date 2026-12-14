@@ -147,12 +147,14 @@ requests to Express on port `3001`.
   A horizontal divider with a **+** button appears above the newest event and
   between each pair of event cards. The top divider inserts a
   `sourceType: "manual"` event with the current time; dividers between events
-  default to the midpoint between their timestamps. Manually added events can
-  be dragged and dropped anywhere in the timeline with live predictive
+  default to the midpoint between their timestamps. The Add manual event dialog
+  lets you adjust that default date and time, and opens with the Description
+  field focused. Manually added events can be dragged and dropped anywhere in
+  the timeline with live predictive
   snapping; releasing the mouse confirms the new position and updates the
   event's datetime to the midpoint of its new neighbors.
-  Use **Edit** on a manual event to set its date and time directly in local time.
-  Saving moves the event to its new chronological position.
+  Use **Edit** on a manual event to update its date and time directly in local
+  time. Saving moves the event to its new chronological position.
 - Manual events can link to an image or video by its absolute Windows filepath.
   Images preview on the event card. Paste an image onto a manual event card to
   attach it immediately, or paste it into the Media filepath or Description

@@ -68,7 +68,7 @@ flowchart LR
         vods["VODs"]
         extractEvents["Extract<br/>Events Button"]
         events["Events"]
-        downloadClip["Video ? directory location : <br/> Download clip button"]
+        downloadClip["Download clip / re-download button"]
 
         channelInput --- fetchVods
         fetchVods --> vods
@@ -96,7 +96,7 @@ flowchart LR
                 channelsJson["channels.json"]
                 vodsJson["vods.json"]
                 captions["videoID.vtt caption files"]
-                videos["videos/<br/>&quot;&lt;date&gt;_v&lt;eventNumberFromVod&gt;_&lt;ShortDesc&gt;.mp4&quot;"]
+                videos["downloaded-clips/<br/>&lt;eventID&gt;-&lt;hash&gt;.mp4<br/>&lt;eventID&gt;-&lt;hash&gt;.vtt"]
             end
         end
     end
@@ -145,11 +145,13 @@ requests to Express on port `3001`.
 - The Events track is ordered chronologically. Events derived from VODs or other
   external sources are locked in the timeline and cannot be manually reordered.
   A horizontal divider with a **+** button appears above the newest event and
-  between each pair of event cards. The top divider inserts a
-  `sourceType: "manual"` event with the current time; dividers between events
-  default to the midpoint between their timestamps. The Add manual event dialog
-  lets you adjust that default date and time, and opens with the Description
-  field focused. Manually added events can be dragged and dropped anywhere in
+  between each pair of event cards. The top divider opens the Add event dialog
+  with Manual selected and the current time; dividers between events default
+  to the midpoint between their timestamps. The dialog also allows choosing
+  Discord or VOD. Manual and Discord events can set their date and time; VOD
+  events require a linked VOD and start/end offsets, with their timeline time
+  derived from the VOD start time. The Description field is focused when the
+  dialog opens. Manually added events can be dragged and dropped anywhere in
   the timeline with live predictive
   snapping; releasing the mouse confirms the new position and updates the
   event's datetime to the midpoint of its new neighbors.
@@ -182,6 +184,11 @@ requests to Express on port `3001`.
   source VOD's thumbnail as a background image fading out from left to right,
   and include a YouTube button that opens the source video at the event's start
   timestamp.
+- VOD event cards have a download button that uses `clipper.py` to save the
+  event's timestamped MP4 and a time-aligned VTT segment under
+  `downloaded-clips/` in the active project directory. After a successful
+  download, the button changes to a circular re-download icon; existing
+  downloads are detected when the project is reopened.
 - Click the YouTube Shorts icon on an event card to toggle `shortsViable` in
   `events.json`. The icon is red when marked and gray when unmarked.
 - In the allocation lanes, drag an event card's edge across the divider to
@@ -333,3 +340,4 @@ See the [Oxlint rules documentation](https://oxc.rs/docs/guide/usage/linter/rule
 
 Prerequisites: yt-dlp --update
 nodejs
+Python 3 on PATH (used by the bundled server `clipper.py`)

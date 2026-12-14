@@ -114,6 +114,37 @@ export async function fetchVodEvents(
   }
 }
 
+export async function loadDownloadedClipEventIDs(projectDirectory: string): Promise<string[]> {
+  const query = new URLSearchParams({ projectDirectory })
+  const response = await fetch(`/api/clips/downloaded?${query}`)
+
+  if (!response.ok) {
+    const result = await response.json().catch(() => null) as { error?: unknown } | null
+    const message = typeof result?.error === 'string' ? result.error : `API request failed with status ${response.status}`
+    throw new Error(message)
+  }
+
+  const eventIDs: unknown = await response.json()
+  if (!Array.isArray(eventIDs) || !eventIDs.every((eventID) => typeof eventID === 'string')) {
+    throw new Error('The server returned an invalid downloaded-clips list.')
+  }
+  return eventIDs
+}
+
+export async function downloadVodEventClip(projectDirectory: string, eventID: string): Promise<void> {
+  const response = await fetch('/api/clips/download', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ projectDirectory, eventID }),
+  })
+
+  if (!response.ok) {
+    const result = await response.json().catch(() => null) as { error?: unknown } | null
+    const message = typeof result?.error === 'string' ? result.error : `API request failed with status ${response.status}`
+    throw new Error(message)
+  }
+}
+
 export async function getGeminiApiKeyStatus(projectDirectory: string): Promise<boolean> {
   const query = new URLSearchParams({ projectDirectory })
   const response = await fetch(`/api/settings/gemini-api-key?${query}`)

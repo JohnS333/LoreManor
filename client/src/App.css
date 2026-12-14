@@ -1020,6 +1020,21 @@ button:focus-visible {
   height: 15px;
 }
 
+.event-download-button {
+  color: var(--gold-bright);
+}
+
+.event-download-button.is-downloaded {
+  color: #9dc79d;
+}
+
+.event-card-clip-error {
+  margin: 4px 0 0;
+  color: #f08a80;
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
 .event-delete-button:hover:not(:disabled) {
   color: #f08a80;
 }

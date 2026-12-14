@@ -15,4 +15,4 @@ Treat README.md as the primary source of project context.
 - Avoid introducing unnecessary dependencies.
 - Develop in a way that allows for optionality and agility. Nothing is set in stone. A change or added feature shouldnt require a massive refactor.
 - Run basic and relevant tests after modifications. Tests can be skipped if the change is trivial.
-- Update README.md when architectural or functional changes occur.
+- Update README.md (and mermaid diagram) when architectural or functional changes occur.

@@ -165,7 +165,7 @@ const runYtDlp = (
   })
 })
 
-const fetchTranscript = async (
+export const fetchVodTranscript = async (
   projectDirectory: string,
   vod: Vod,
   log: EventLogger,
@@ -367,7 +367,7 @@ export async function extractEventsForVod(
   const apiKey = apiKeyInput.trim()
 
   log('Checking the project folder for an existing transcript.')
-  const { transcript, reused: transcriptReused } = await fetchTranscript(projectDirectory, vod, log)
+  const { transcript, reused: transcriptReused } = await fetchVodTranscript(projectDirectory, vod, log)
 
   log('Reading transcriptToEvents.txt.')
   const template = await readFile(PROMPT_PATH, 'utf8')

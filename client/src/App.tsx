@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent as ReactClipboardEvent, type DragEvent as ReactDragEvent, type FormEvent, type PointerEvent, type RefObject } from 'react'
-import type { Channel, LoreEvent, VideoProject, Vod } from '../../shared/types/api'
-import { attachManualEventImage, fetchChannelVods, fetchVodEvents, getGeminiApiKeyStatus, loadChannels, loadEvents, loadProjects, loadVods, removeGeminiApiKey, saveChannels, saveEvents, saveGeminiApiKey as persistGeminiApiKey, saveProjects, saveVods, uploadManualEventImage } from './services/api'
+import type { Channel, EventSourceType, LoreEvent, VideoProject, Vod } from '../../shared/types/api'
+import { attachManualEventImage, downloadVodEventClip, fetchChannelVods, fetchVodEvents, getGeminiApiKeyStatus, loadChannels, loadDownloadedClipEventIDs, loadEvents, loadProjects, loadVods, removeGeminiApiKey, saveChannels, saveEvents, saveGeminiApiKey as persistGeminiApiKey, saveProjects, saveVods, uploadManualEventImage } from './services/api'
 import './App.css'
 
 const PROJECT_DIRECTORY_STORAGE_KEY = 'loreManor.projectDirectory'
@@ -43,16 +43,27 @@ const parseTimestampSeconds = (timestamp: string) => {
   const hmsMatch = /^(\d+):([0-5]\d):([0-5]\d)(?:\.(\d+))?$/.exec(timestamp.trim())
   if (hmsMatch) {
     const [, hours, minutes, seconds, fraction] = hmsMatch
-    return Number(hours) * 3600 + Number(minutes) * 60 + Number(seconds) + (fraction ? Number(`0.${fraction}`) : 0)
+    const totalSeconds = Number(hours) * 3600 + Number(minutes) * 60 +
+      Number(seconds) + (fraction ? Number(`0.${fraction}`) : 0)
+    return Number.isFinite(totalSeconds) ? totalSeconds : null
   }
 
   const msMatch = /^(\d+):([0-5]\d)(?:\.(\d+))?$/.exec(timestamp.trim())
   if (msMatch) {
     const [, minutes, seconds, fraction] = msMatch
-    return Number(minutes) * 60 + Number(seconds) + (fraction ? Number(`0.${fraction}`) : 0)
+    const totalSeconds = Number(minutes) * 60 + Number(seconds) + (fraction ? Number(`0.${fraction}`) : 0)
+    return Number.isFinite(totalSeconds) ? totalSeconds : null
   }
 
   return null
+}
+
+const getVodEventDatetime = (vod: Vod, starttime: string) => {
+  const vodTimestamp = Date.parse(vod.datetime)
+  const startSeconds = parseTimestampSeconds(starttime)
+  if (!Number.isFinite(vodTimestamp) || startSeconds === null) return null
+  const eventTimestamp = new Date(vodTimestamp + Math.round(startSeconds * 1000))
+  return Number.isFinite(eventTimestamp.getTime()) ? eventTimestamp.toISOString() : null
 }
 
 const getTimestampedVideoUrl = (videoURL: string, timestamp: string) => {
@@ -497,7 +508,15 @@ function App() {
   const [eventExtractionNotice, setEventExtractionNotice] = useState('')
   const [eventSaving, setEventSaving] = useState(false)
   const [eventSaveError, setEventSaveError] = useState('')
+  const [downloadedClipEventIDs, setDownloadedClipEventIDs] = useState<Set<string>>(() => new Set())
+  const [downloadingClipEventIDs, setDownloadingClipEventIDs] = useState<Set<string>>(() => new Set())
+  const [clipDownloadError, setClipDownloadError] = useState<{ eventID: string; message: string } | null>(null)
+  const [clipDownloadStatusError, setClipDownloadStatusError] = useState('')
   const [filepathDraft, setFilepathDraft] = useState('')
+  const [newEventSourceType, setNewEventSourceType] = useState<EventSourceType>('manual')
+  const [newEventVodID, setNewEventVodID] = useState('')
+  const [newEventStarttime, setNewEventStarttime] = useState('')
+  const [newEventEndtime, setNewEventEndtime] = useState('')
   const [eventDialog, setEventDialog] = useState<
     | { mode: 'add'; datetime: string }
     | { mode: 'edit' | 'delete'; eventID: string }
@@ -521,7 +540,8 @@ function App() {
   const eventsLoading = Boolean(projectDirectory) && loadedEventsDirectory !== projectDirectory && !eventsLoadError
   const videoProjectsLoading = Boolean(projectDirectory) &&
     loadedVideoProjectsDirectory !== projectDirectory && !videoProjectsLoadError
-  const eventWriteInProgress = eventSaving || Boolean(extractingVideoID) || storyboardSaving || videoProjectSaving
+  const eventWriteInProgress = eventSaving || Boolean(extractingVideoID) || storyboardSaving ||
+    videoProjectSaving || downloadingClipEventIDs.size > 0
   const eventWritesDisabled = eventWriteInProgress || storyboardSaving || videoProjectSaving ||
     eventsLoading || Boolean(eventsLoadError) || videoProjectsLoading || Boolean(videoProjectsLoadError) || !projectDirectory
   const storyboardWritesDisabled = eventWritesDisabled || videoProjectsLoading ||
@@ -660,6 +680,28 @@ function App() {
     }
   }, [projectDirectory])
 
+  useEffect(() => {
+    if (!projectDirectory) return
+
+    let isCurrent = true
+    loadDownloadedClipEventIDs(projectDirectory)
+      .then((eventIDs) => {
+        if (isCurrent) {
+          setDownloadedClipEventIDs((current) => new Set([...current, ...eventIDs]))
+          setClipDownloadStatusError('')
+        }
+      })
+      .catch((error: unknown) => {
+        if (isCurrent) {
+          setClipDownloadStatusError(error instanceof Error ? error.message : 'Unable to load downloaded clips.')
+        }
+      })
+
+    return () => {
+      isCurrent = false
+    }
+  }, [projectDirectory])
+
   const openSettings = () => {
     setDirectoryDraft(projectDirectory)
     setGeminiApiKeyDraft('')
@@ -701,6 +743,9 @@ function App() {
     setEventExtractionError('')
     setEventExtractionNotice('')
     setEventSaveError('')
+    setDownloadedClipEventIDs(new Set())
+    setClipDownloadError(null)
+    setClipDownloadStatusError('')
     setGeminiApiKeyError('')
     setGeminiApiKeyConfigured(false)
     setGeminiApiKeyLoading(true)
@@ -730,6 +775,9 @@ function App() {
     setEventExtractionError('')
     setEventExtractionNotice('')
     setEventSaveError('')
+    setDownloadedClipEventIDs(new Set())
+    setClipDownloadError(null)
+    setClipDownloadStatusError('')
     setGeminiApiKeyConfigured(false)
     setGeminiApiKeyLoading(false)
     setGeminiApiKeyDraft('')
@@ -1081,6 +1129,10 @@ function App() {
     setEventSaveError('')
     setDescriptionDraft('')
     setFilepathDraft('')
+    setNewEventSourceType('manual')
+    setNewEventVodID('')
+    setNewEventStarttime('')
+    setNewEventEndtime('')
     const datetime = computeInsertionDatetime(above, below)
     setDatetimeDraft(getLocalDatetimeInputValue(datetime))
     setEventDialog({ mode: 'add', datetime })
@@ -1120,7 +1172,9 @@ function App() {
       setEventSaveError('Enter an event description.')
       return
     }
-    const savesManualEvent = eventDialog.mode === 'add' || editedEvent?.sourceType === 'manual'
+    const savesManualEvent = eventDialog.mode === 'add'
+      ? newEventSourceType === 'manual'
+      : editedEvent?.sourceType === 'manual'
     const filepath = filepathDraft.trim()
     if (savesManualEvent && filepath && !isAbsoluteWindowsMediaPath(filepath)) {
       setEventSaveError('Enter an absolute Windows filepath for the media attachment.')
@@ -1131,13 +1185,41 @@ function App() {
       return
     }
     let updatedDatetime: string | undefined
+    let addedDatetime: string | null = null
+    let addedVod: Vod | undefined
+    let addedStarttime = ''
+    let addedEndtime = ''
     if (eventDialog.mode === 'add') {
-      const timestamp = Date.parse(datetimeDraft ?? getLocalDatetimeInputValue(eventDialog.datetime))
-      if (!Number.isFinite(timestamp)) {
-        setEventSaveError('Enter a valid date and time.')
-        return
+      if (newEventSourceType === 'VOD') {
+        addedVod = vods.find((vod) => vod.videoID === newEventVodID)
+        if (!addedVod) {
+          setEventSaveError('Choose a VOD for this event.')
+          return
+        }
+        addedStarttime = newEventStarttime.trim()
+        addedEndtime = newEventEndtime.trim()
+        const startSeconds = parseTimestampSeconds(addedStarttime)
+        const endSeconds = parseTimestampSeconds(addedEndtime)
+        if (startSeconds === null || endSeconds === null ||
+          !Number.isFinite(new Date(startSeconds * 1000).getTime()) ||
+          !Number.isFinite(new Date(endSeconds * 1000).getTime()) ||
+          endSeconds <= startSeconds) {
+          setEventSaveError('Enter valid start and end times, with the end after the start.')
+          return
+        }
+        addedDatetime = getVodEventDatetime(addedVod, addedStarttime)
+        if (Number.isFinite(Date.parse(addedVod.datetime)) && addedDatetime === null) {
+          setEventSaveError('The VOD start time and event offset produce an invalid date.')
+          return
+        }
+      } else {
+        const timestamp = Date.parse(datetimeDraft ?? getLocalDatetimeInputValue(eventDialog.datetime))
+        if (!Number.isFinite(timestamp)) {
+          setEventSaveError('Enter a valid date and time.')
+          return
+        }
+        addedDatetime = new Date(timestamp).toISOString()
       }
-      updatedDatetime = new Date(timestamp).toISOString()
     } else if (editedEvent?.sourceType === 'manual' && datetimeDraft !== null &&
       datetimeDraft !== getLocalDatetimeInputValue(editedEvent.datetime)) {
       const timestamp = Date.parse(datetimeDraft)
@@ -1178,14 +1260,14 @@ function App() {
       ? sortEventsNewestFirst([
         ...events,
         {
-          eventID: `manual-${crypto.randomUUID()}`,
-          sourceType: 'manual',
-          vodId: null,
-          datetime: updatedDatetime ?? eventDialog.datetime,
-          starttime: '',
-          endtime: '',
+          eventID: `event-${crypto.randomUUID()}`,
+          sourceType: newEventSourceType,
+          vodId: addedVod?.videoID ?? null,
+          datetime: addedDatetime,
+          starttime: addedStarttime,
+          endtime: addedEndtime,
           description,
-          ...(filepath ? { filepath } : {}),
+          ...(newEventSourceType === 'manual' && filepath ? { filepath } : {}),
           shortsViable: null,
           allocatedTracks: ['Devlog'],
           projectAllocations: [],
@@ -1201,7 +1283,9 @@ function App() {
             ...(item.sourceType === 'manual' ? { filepath: filepath || undefined } : {}),
           }
           : item)
-    if (await saveEventChanges(updatedDatetime ? sortEventsNewestFirst(updatedEvents) : updatedEvents)) {
+    if (await saveEventChanges(
+      eventDialog.mode === 'add' || updatedDatetime ? sortEventsNewestFirst(updatedEvents) : updatedEvents,
+    )) {
       eventDialogRef.current?.close()
     }
   }
@@ -1371,6 +1455,28 @@ function App() {
     }
   }
 
+  const downloadClipForEvent = async (event: LoreEvent) => {
+    if (!projectDirectory || downloadingClipEventIDs.has(event.eventID)) return
+
+    setDownloadingClipEventIDs((current) => new Set(current).add(event.eventID))
+    setClipDownloadError(null)
+    try {
+      await downloadVodEventClip(projectDirectory, event.eventID)
+      setDownloadedClipEventIDs((current) => new Set(current).add(event.eventID))
+    } catch (error) {
+      setClipDownloadError({
+        eventID: event.eventID,
+        message: error instanceof Error ? error.message : 'Unable to download the VOD clip.',
+      })
+    } finally {
+      setDownloadingClipEventIDs((current) => {
+        const updated = new Set(current)
+        updated.delete(event.eventID)
+        return updated
+      })
+    }
+  }
+
   const renderEventCard = (
     event: LoreEvent,
     placeholder = false,
@@ -1465,6 +1571,31 @@ function App() {
                 </svg>
               </a>
             )}
+            {event.sourceType === 'VOD' && vod && (
+              <button
+                type="button"
+                className={`event-action-icon event-download-button${downloadedClipEventIDs.has(event.eventID) ? ' is-downloaded' : ''}`}
+                disabled={placeholder || eventWriteInProgress || !projectDirectory}
+                aria-label={downloadedClipEventIDs.has(event.eventID) ? 'Re-download clip' : 'Download clip'}
+                title={downloadingClipEventIDs.has(event.eventID)
+                  ? 'Downloading clip…'
+                  : downloadedClipEventIDs.has(event.eventID) ? 'Re-download clip' : 'Download clip'}
+                onClick={() => void downloadClipForEvent(event)}
+              >
+                {downloadedClipEventIDs.has(event.eventID) ? (
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M20 7v5h-5" />
+                    <path d="M20 12a8 8 0 1 1-2.34-5.66L20 9" />
+                  </svg>
+                ) : (
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                    <path d="m7 10 5 5 5-5" />
+                    <path d="M12 15V3" />
+                  </svg>
+                )}
+              </button>
+            )}
             <button
               type="button"
               className="event-action-icon event-shorts-button"
@@ -1511,6 +1642,9 @@ function App() {
             </button>
           </div>
         </div>
+        {clipDownloadError?.eventID === event.eventID && (
+          <p className="event-card-clip-error" role="alert">{clipDownloadError.message}</p>
+        )}
         {!placeholder && !compact && displayedSpan !== 'devlog' && renderResizeHandle(event, 'left')}
         {!placeholder && !compact && displayedSpan !== 'story' && renderResizeHandle(event, 'right')}
       </article>
@@ -1725,6 +1859,11 @@ function App() {
 
           {eventSaveError && !eventDialog && (
             <p className="field-error event-save-error" role="alert">{eventSaveError}</p>
+          )}
+          {clipDownloadStatusError && (
+            <p className="field-error event-save-error" role="alert">
+              Unable to check downloaded clips: {clipDownloadStatusError}
+            </p>
           )}
           {storyboardView ? (
             <div className="storyboard-content">
@@ -2083,7 +2222,7 @@ function App() {
               <p className="track-kicker">Timeline</p>
               <h2 id="event-dialog-heading">
                 {eventDialog.mode === 'add'
-                  ? 'Add manual event'
+                  ? 'Add event'
                   : eventDialog.mode === 'edit'
                     ? 'Edit event'
                     : eventDialog.mode === 'delete-vod-events'
@@ -2102,12 +2241,35 @@ function App() {
                   rows={5}
                   defaultValue={descriptionDraft}
                   disabled={eventSaving}
-                  onPaste={eventDialog.mode === 'add' || editedEvent?.sourceType === 'manual'
+                  onPaste={(eventDialog.mode === 'add' && newEventSourceType === 'manual') ||
+                    editedEvent?.sourceType === 'manual'
                     ? (pasteEvent) => void pasteImageToEvent(pasteEvent)
                     : undefined}
                   required
                 />
-                {(eventDialog.mode === 'add' || editedEvent?.sourceType === 'manual') && (
+                {eventDialog.mode === 'add' && (
+                  <>
+                    <label htmlFor="event-source-type">Source type</label>
+                    <select
+                      id="event-source-type"
+                      value={newEventSourceType}
+                      disabled={eventSaving}
+                      onChange={(event) => {
+                        const sourceType = event.target.value
+                        if (sourceType === 'manual' || sourceType === 'Discord' || sourceType === 'VOD') {
+                          setNewEventSourceType(sourceType)
+                          if (sourceType !== 'manual') setFilepathDraft('')
+                        }
+                      }}
+                    >
+                      <option value="manual">Manual</option>
+                      <option value="Discord">Discord</option>
+                      <option value="VOD">VOD</option>
+                    </select>
+                  </>
+                )}
+                {((eventDialog.mode === 'add' && newEventSourceType !== 'VOD') ||
+                  editedEvent?.sourceType === 'manual') && (
                   <>
                     <label htmlFor="event-datetime">Date and time</label>
                     <input
@@ -2121,7 +2283,48 @@ function App() {
                     />
                   </>
                 )}
-                {(eventDialog.mode === 'add' || editedEvent?.sourceType === 'manual') && (
+                {eventDialog.mode === 'add' && newEventSourceType === 'VOD' && (
+                  <>
+                    <label htmlFor="event-vod">VOD</label>
+                    <select
+                      id="event-vod"
+                      value={newEventVodID}
+                      disabled={eventSaving}
+                      onChange={(event) => setNewEventVodID(event.target.value)}
+                      required
+                    >
+                      <option value="">Select a VOD</option>
+                      {vods.map((vod) => (
+                        <option key={vod.videoID} value={vod.videoID}>{vod.vodTitle}</option>
+                      ))}
+                    </select>
+                    <label htmlFor="event-starttime">Start time (HH:MM:SS.mmm)</label>
+                    <input
+                      id="event-starttime"
+                      type="text"
+                      placeholder="00:00:00.000"
+                      value={newEventStarttime}
+                      disabled={eventSaving}
+                      onChange={(event) => setNewEventStarttime(event.target.value)}
+                      required
+                    />
+                    <label htmlFor="event-endtime">End time (HH:MM:SS.mmm)</label>
+                    <input
+                      id="event-endtime"
+                      type="text"
+                      placeholder="00:00:10.000"
+                      value={newEventEndtime}
+                      disabled={eventSaving}
+                      onChange={(event) => setNewEventEndtime(event.target.value)}
+                      required
+                    />
+                    <p className="field-description">
+                      The event date and time are based on the VOD start time and this start offset.
+                    </p>
+                  </>
+                )}
+                {((eventDialog.mode === 'add' && newEventSourceType === 'manual') ||
+                  editedEvent?.sourceType === 'manual') && (
                   <>
                     <label htmlFor="event-filepath">Media filepath (optional)</label>
                     <input

@@ -3,8 +3,45 @@ import { Router } from 'express'
 import { EventExtractionError, EventExtractionValidationError, extractEventsForVod } from '../services/eventExtraction.js'
 import { getGeminiApiKey } from '../services/geminiApiKey.js'
 import { PersistenceValidationError } from '../services/persistence.js'
+import {
+  ClipDownloadError,
+  ClipDownloadValidationError,
+  downloadVodEventClip,
+  listDownloadedClipEventIDs,
+} from '../services/downloadedClips.js'
 
 export const eventsRouter = Router()
+
+eventsRouter.get('/clips/downloaded', async (request, response, next) => {
+  try {
+    response.json(await listDownloadedClipEventIDs(request.query.projectDirectory))
+  } catch (error) {
+    if (error instanceof PersistenceValidationError) {
+      response.status(400).json({ error: error.message })
+      return
+    }
+    next(error)
+  }
+})
+
+eventsRouter.post('/clips/download', async (request, response, next) => {
+  try {
+    response.json(await downloadVodEventClip(
+      request.body?.projectDirectory,
+      request.body?.eventID,
+    ))
+  } catch (error) {
+    if (error instanceof PersistenceValidationError || error instanceof ClipDownloadValidationError) {
+      response.status(400).json({ error: error.message })
+      return
+    }
+    if (error instanceof ClipDownloadError || error instanceof EventExtractionError) {
+      response.status(502).json({ error: error.message })
+      return
+    }
+    next(error)
+  }
+})
 
 eventsRouter.post('/events/fetch', async (request, response, next) => {
   const { projectDirectory, vod } = request.body ?? {}

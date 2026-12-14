@@ -13,7 +13,6 @@ def download_and_clip(url, start_time, end_time, output_filename):
         "yt-dlp",
         "--js-runtimes", "node",
         "--download-sections", section,
-        "--force-keyframes-at-cuts",
         "-f", "bestvideo[vcodec^=avc1][ext=mp4]+bestaudio[ext=m4a]/bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best",
         "--merge-output-format", "mp4",
         "-o", output_filename,

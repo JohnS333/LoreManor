@@ -188,7 +188,9 @@ requests to Express on port `3001`.
   event's timestamped MP4 and a time-aligned VTT segment under
   `downloaded-clips/` in the active project directory. After a successful
   download, the button changes to a circular re-download icon; existing
-  downloads are detected when the project is reopened.
+  downloads are detected when the project is reopened. Downloads fetch only
+  the requested VOD section and avoid forced keyframe re-encoding; clip
+  boundaries may shift to nearby keyframes.
 - Click the YouTube Shorts icon on an event card to toggle `shortsViable` in
   `events.json`. The icon is red when marked and gray when unmarked.
 - In the allocation lanes, drag an event card's edge across the divider to

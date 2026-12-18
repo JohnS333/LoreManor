@@ -1,0 +1,64 @@
+.shorts {
+  display: grid;
+  grid-template-columns: minmax(280px, 1fr) minmax(235px, .8fr) minmax(350px, 1.4fr);
+  gap: 14px;
+  height: calc(100% - 64px);
+  padding: 16px;
+  box-sizing: border-box;
+  overflow: auto;
+  font-size: 14px;
+  line-height: 1.5;
+}
+.shorts section {
+  padding: 16px;
+  overflow: auto;
+  background: var(--panel);
+  border: 1px solid var(--line-warm);
+  border-radius: 12px;
+  overflow-wrap: anywhere;
+}
+.shorts fieldset { border: 0; padding: 0; min-width: 0; margin: 0 }
+.shorts h2 { font: 24px var(--font-serif); margin: 0 0 16px; color: var(--gold-bright) }
+.shorts h3 { margin: 24px 0 10px; color: var(--gold); font-size: 15px }
+.shorts small, .shorts p { color: var(--muted) }
+.shorts small { display: block; font: 12px/1.8 var(--font-sans) }
+.shorts h2 small { float: right }
+.shorts [role=alert] { color: #ffae94 }
+.shorts button.short-delete { color: #ffae94 }
+.shorts button, .shorts select, .shorts textarea, .short-event, .short-source {
+  background: var(--panel-raised);
+  border: 1px solid var(--line-warm);
+  color: inherit;
+  font: inherit;
+  padding: 7px 11px;
+  border-radius: 7px;
+}
+.shorts button, .short-event { cursor: pointer }
+.shorts button:hover, .short-event:hover { background: var(--panel-hover); border-color: var(--gold) }
+.shorts button:disabled { opacity: .5; cursor: default }
+.short-event, .short-source, .short-actions { display: flex; gap: 10px; align-items: center; margin-bottom: 9px }
+.short-actions { flex-wrap: wrap }
+.short-event span, .short-source span { flex: 1 }
+.short-source[data-ready="true"] {
+  border-right-color: #75cd91;
+  background-image: linear-gradient(to left, #50ce8040, transparent 110px);
+  box-shadow: inset -3px 0 #75cd91, inset -12px 0 18px -10px #50ce8080;
+}
+.short-event img { width: 24%; border-radius: 4px }
+.short-event input { accent-color: var(--gold) }
+.short-event small strong { color: var(--text); white-space: nowrap }
+.shorts .short-event[data-grouped="true"] {
+  border-right-color: var(--gold-bright);
+  background-image: linear-gradient(to left, #edb45140, transparent 110px);
+  box-shadow: inset -3px 0 var(--gold), inset -12px 0 18px -10px #edb45199;
+}
+.shorts .short-row, .shorts .short-new, .shorts textarea { width: 100%; box-sizing: border-box; margin-bottom: 10px; padding: 12px; text-align: left }
+.shorts .short-new { border: 1px dashed var(--wood); color: var(--gold); text-align: center }
+.shorts .short-row[aria-pressed=true], .short-event:has(:checked) { background: var(--wood-tint-hover); border-color: var(--gold) }
+.shorts .short-generate { background: var(--gold); color: var(--night); font-weight: 600 }
+.shorts .short-generate:hover { background: var(--gold-bright) }
+.shorts pre { white-space: pre-wrap; font: inherit; padding: 14px; background: var(--night-soft) }
+
+.shorts summary { cursor: pointer; padding: 12px 0; color: var(--gold-bright); border-bottom: 1px solid var(--line-warm) }
+
+.shorts button:disabled, .shorts button:disabled:hover { background: #353535; border-color: #484848; color: #ccc; opacity: .75; cursor: not-allowed }

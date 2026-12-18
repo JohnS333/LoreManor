@@ -1,3 +1,4 @@
+import { checkpoint, currentJob } from './jobs.js'
 import { spawn } from 'node:child_process'
 import { mkdtemp, readFile, readdir, rename, rm, stat, unlink } from 'node:fs/promises'
 import path from 'node:path'
@@ -10,7 +11,20 @@ const EVENT_TIMESTAMP_PATTERN = /^(\d{2,}):([0-5]\d):([0-5]\d)\.(\d{3})$/
 const PROMPT_PATH = fileURLToPath(new URL('../prompts/transcriptToEvents.txt', import.meta.url))
 const GEMINI_MODEL = 'gemini-3.8-flash'
 const GEMINI_SERVICE_TIER = 'flex'
-const GEMINI_MAX_ATTEMPTS = 3
+export type RetryReporter = (retryAt: number | null) => void
+const RETRY_DELAY = 10 * 60_000
+
+function highDemand(status: number, details: string) {
+  if (status !== 503 && status !== 429) return false
+  let message = details
+  try {
+    const body = JSON.parse(details)
+    message = body?.error?.message ?? body?.message ?? ''
+  } catch {
+    // Some upstream errors are plain text.
+  }
+  return typeof message === 'string' && /\bhigh[ -]demand\b/i.test(message)
+}
 const GEMINI_TIMEOUT_MS = 900_000
 
 type EventLogger = (message: string) => void
@@ -277,8 +291,10 @@ const getInteractionText = (payload: unknown): string => {
   return text
 }
 
-const readGeminiText = async (prompt: string, apiKey: string, log: EventLogger): Promise<string> => {
-  for (let attempt = 1; attempt <= GEMINI_MAX_ATTEMPTS; attempt += 1) {
+export const readGeminiText = async (prompt: string | object[], apiKey: string, log: EventLogger, model = GEMINI_MODEL, thinkingLevel?: 'medium', retry?: RetryReporter): Promise<string> => {
+  if (currentJob?.answer) return currentJob.answer
+  for (;;) {
+    checkpoint({ submitted: true, retryAt: null })
     let response: Response
     try {
       response = await fetch('https://generativelanguage.googleapis.com/v1beta/interactions', {
@@ -289,9 +305,10 @@ const readGeminiText = async (prompt: string, apiKey: string, log: EventLogger):
           'x-goog-api-key': apiKey,
         },
         body: JSON.stringify({
-          model: GEMINI_MODEL,
+          model,
           input: prompt,
           service_tier: GEMINI_SERVICE_TIER,
+          generation_config: thinkingLevel ? { thinking_level: thinkingLevel } : undefined,
           response_format: {
             type: 'text',
             mime_type: 'application/json',
@@ -312,14 +329,19 @@ const readGeminiText = async (prompt: string, apiKey: string, log: EventLogger):
       } catch {
         throw new EventExtractionError('Gemini returned an invalid JSON response.')
       }
-      return getInteractionText(payload)
+      const answer = getInteractionText(payload)
+      checkpoint({ answer, submitted: false })
+      return answer
     }
 
     const details = (await response.text()).slice(0, 1000)
-    if ((response.status === 429 || response.status === 503) && attempt < GEMINI_MAX_ATTEMPTS) {
-      const delayMilliseconds = 5_000 * (2 ** (attempt - 1))
-      log(`Gemini Flex returned HTTP ${response.status}; retrying in ${delayMilliseconds / 1000} seconds.`)
-      await new Promise((resolve) => setTimeout(resolve, delayMilliseconds))
+    if (highDemand(response.status, details)) {
+      log('Gemini reported high demand. Retrying in 10 minutes.')
+      const retryAt = Date.now() + RETRY_DELAY
+      checkpoint({ submitted: false, retryAt, attempt: (currentJob?.attempt ?? 0) + 1 })
+      retry?.(retryAt)
+      await new Promise(resolve => setTimeout(resolve, RETRY_DELAY))
+      retry?.(null)
       continue
     }
 
@@ -327,8 +349,6 @@ const readGeminiText = async (prompt: string, apiKey: string, log: EventLogger):
       `Gemini API returned HTTP ${response.status}.${details ? ` ${details}` : ''}`,
     )
   }
-
-  throw new EventExtractionError('Gemini Flex request failed after all retry attempts.')
 }
 
 const getEventDatetime = (vodDatetime: string, starttime: string): string | null => {
@@ -357,6 +377,7 @@ export async function extractEventsForVod(
   vodInput: unknown,
   apiKeyInput: string | null,
   log: EventLogger,
+  retry?: RetryReporter,
 ): Promise<EventExtractionResult> {
   log('Validating project directory, VOD object, and Gemini API key.')
   const projectDirectory = await validateProjectDirectory(projectDirectoryInput)
@@ -377,7 +398,7 @@ export async function extractEventsForVod(
     .replaceAll('[VOD_START_DATETIME]', vod.datetime || 'unavailable')
 
   log(`Sending transcript to Gemini (${GEMINI_MODEL}).`)
-  const generatedText = await readGeminiText(prompt, apiKey, log)
+  const generatedText = await readGeminiText(prompt, apiKey, log, GEMINI_MODEL, undefined, retry)
   let generatedEvents: unknown
   try {
     generatedEvents = JSON.parse(generatedText)

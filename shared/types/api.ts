@@ -42,7 +42,24 @@ export type VideoProject = {
   eventIDs: string[]
 }
 
+export type ShortformProject = {
+  projectID: string
+  projectName: string
+  referencedEvents: string[]
+  creativeDirection: string
+  status: 'Auto' | 'Editing' | 'Published'
+}
+
+export type ShortDetails = {
+  ready: string[]
+  briefCount: number | null
+  brief: string
+  current: boolean
+  folder: string
+}
+
 export type PersistedData = {
+  shortformProjects: ShortformProject[]
   channels: Channel[]
   vods: Vod[]
   events: LoreEvent[]

@@ -1,3 +1,4 @@
+import { portablePath } from './oneDrive.js'
 import { randomUUID } from 'node:crypto'
 import { mkdir, unlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
@@ -51,7 +52,7 @@ export async function uploadManualEventImage(
   const directory = await validateProjectDirectory(projectDirectory)
   const extension = getImageExtension(mimeType, image)
   const filepath = await writeManualEventImage(directory, 'pasted-image', extension, image)
-  return { filepath }
+  return { filepath: portablePath(filepath) }
 }
 
 export async function attachManualEventImage(
@@ -72,7 +73,8 @@ export async function attachManualEventImage(
     throw new PersistenceValidationError('Images can only be attached to a saved manual event.')
   }
 
-  const filepath = await writeManualEventImage(directory, eventID, extension, image)
+  const localFile = await writeManualEventImage(directory, eventID, extension, image)
+  const filepath = portablePath(localFile)
   const updatedEvents = events.map((event) =>
     event.eventID === eventID ? { ...event, filepath } : event,
   )
@@ -81,7 +83,7 @@ export async function attachManualEventImage(
     await saveCollection('events', directory, updatedEvents)
   } catch (error) {
     try {
-      await unlink(filepath)
+      await unlink(localFile)
     } catch (cleanupError) {
       throw new AggregateError(
         [error, cleanupError],

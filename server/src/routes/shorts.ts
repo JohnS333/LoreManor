@@ -1,0 +1,129 @@
+import { enqueue } from './promptQueue.js'
+import { Router } from 'express'
+import { createHash, randomUUID } from 'node:crypto'
+import { copyFile, mkdir, rm, readFile, rename, stat, writeFile } from 'node:fs/promises'
+import path from 'node:path'
+import { loadCollection, validateProjectDirectory } from '../services/persistence.js'
+import { clearPartialClip, downloadVodEventClip, eventFilePrefix, shortClipPrefix } from '../services/downloadedClips.js'
+import { localPath } from '../services/oneDrive.js'
+import { getGeminiApiKey } from '../services/geminiApiKey.js'
+import { generateBrief } from '../services/shortBrief.js'
+
+export const shortsRouter = Router()
+
+async function copyMedia(source: string, destination: string) {
+  const temp = destination + '.copy-' + randomUUID()
+  try {
+    await copyFile(source, temp)
+    await rename(temp, destination)
+  } finally {
+    await rm(temp, { force: true })
+  }
+}
+
+async function exists(file: string) {
+  try {
+    const info = await stat(file)
+    return info.isFile() && info.size > 0
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
+    throw error
+  }
+}
+
+shortsRouter.post('/shorts/:action', async (req, res) => {
+  const { projectDirectory, projectID, eventID } = req.body
+  const action = req.params.action
+  if (action === 'details') {
+    res.json(await shortOperation(projectDirectory, projectID, action))
+  } else if (action === 'download' || action === 'redownload' || action === 'generate') {
+    await enqueue({ projectDirectory, projectID, eventID, action }, res)
+  } else res.sendStatus(404)
+})
+
+export async function shortOperation(projectDirectory: string, projectID: string, action: string, eventID?: string) {
+  const root = await validateProjectDirectory(projectDirectory)
+  const projects = await loadCollection('shortformProjects', root)
+  const project = projects.find(p => p.projectID === projectID)
+  if (!project) throw new Error('Short not found.')
+  const folder = path.join(root, 'shortformVideos', project.projectID)
+  const events = (await loadCollection('events', root))
+    .filter(e => project.referencedEvents.includes(e.eventID))
+    .sort((a,b) => (a.datetime ? Date.parse(a.datetime) : Infinity) - (b.datetime ? Date.parse(b.datetime) : Infinity))
+  const ready: string[] = []
+  const files: string[] = []
+  const dates: string[] = []
+  for (const event of events) {
+    const id = event.eventID
+    const vod = event.sourceType === 'VOD'
+    const source = event.filepath && localPath(event.filepath)
+    const ext = vod ? '.mp4' : source && path.extname(source).toLowerCase()
+    const replace = action === 'redownload' && eventID === id
+    const download = replace || (action === 'download' && (!eventID || eventID === id))
+    if (!ext || !['.mp4', '.mov', '.webm'].includes(ext)) {
+      if (download && eventID) throw new Error('Link an MP4, MOV or WebM video on the Events page.')
+      continue
+    }
+    const legacy = eventFilePrefix(id)
+    const timestamped = shortClipPrefix(event)
+    const legacyReady = await exists(path.join(folder, legacy + ext)) &&
+      (!vod || await exists(path.join(folder, legacy + '.vtt')))
+    const prefix = legacyReady ? legacy : timestamped
+    const file = path.join(folder, prefix + ext)
+    const vtt = path.join(folder, prefix + '.vtt')
+    if (download) {
+      if (vod && replace) {
+        await downloadVodEventClip(root, id, folder, legacyReady)
+      } else if (vod && !(await exists(file) && await exists(vtt))) {
+        await clearPartialClip(folder, timestamped)
+        await clearPartialClip(folder, legacy)
+        const candidates = [
+          path.join(root, 'downloaded-clips', legacy),
+          ...projects.filter(other => other.projectID !== projectID && other.referencedEvents.includes(id))
+            .flatMap(other => [timestamped, legacy].map(name => path.join(root, 'shortformVideos', other.projectID, name))),
+        ]
+        for (const cache of candidates) {
+          if (await exists(cache + ext) && await exists(cache + '.vtt')) {
+            await copyMedia(cache + ext, file)
+            await copyMedia(cache + '.vtt', vtt)
+            break
+          }
+        }
+        if (!await exists(file) || !await exists(vtt)) await downloadVodEventClip(root, id, folder)
+      } else if (!vod && source) {
+        if (replace || !await exists(file)) await copyMedia(source, file)
+        const sidecar = source.slice(0, -ext.length) + '.vtt'
+        if ((replace || !await exists(vtt)) && await exists(sidecar)) await copyMedia(sidecar, vtt)
+      }
+    }
+    if (await exists(file) && (!vod || await exists(vtt))) {
+      dates.push(event.datetime || 'unknown')
+      files.push(file)
+      ready.push(id)
+    }
+  }
+  const briefPath = path.join(folder, 'EDITBRIEF.md')
+  let brief = await exists(briefPath) ? await readFile(briefPath, 'utf8') : ''
+  const signature = createHash('sha256').update(JSON.stringify([ready, dates, project.creativeDirection])).digest('hex')
+  const marker = '<!-- group ' + signature + ' '
+  if (action === 'generate') {
+    if (!files.length || files.length !== project.referencedEvents.length) throw new Error('Prepare every referenced video first.')
+    const key = await getGeminiApiKey(root)
+    if (!key) throw new Error('Configure a Gemini key in Settings.')
+    const result = await generateBrief(key, project.creativeDirection, files, dates)
+    if (brief) {
+      const history = path.join(folder, 'history')
+      await mkdir(history, { recursive: true })
+      await copyFile(briefPath, path.join(history, 'EDITBRIEF-' + Date.now() + '.md'))
+    }
+    brief = marker + result.count + ' -->' + '\n' + result.markdown
+    const temp = briefPath + '.' + randomUUID()
+    await writeFile(temp, brief)
+    await rename(temp, briefPath)
+  }
+  const header = /^<!-- group [a-f0-9]{64} ([0-3]) -->/.exec(brief)
+  const briefCount = header ? Number(header[1]) : null
+  const current = !!header && brief.startsWith(marker) && ready.length === project.referencedEvents.length
+  return { ready, folder, current, briefCount,
+    brief: brief.replace(/^<!-- .* -->\n/, '') }
+}

@@ -91,15 +91,62 @@ export async function fetchChannelVods(
   return response.json() as Promise<FetchChannelVodsResponse>
 }
 
+export type PendingJob = {
+  id: string
+  action: 'clip' | 'extract' | 'download' | 'redownload' | 'generate'
+  projectID?: string
+  videoID?: string
+  eventID?: string
+  attempt: number
+  retryAt: number | null
+}
+
+export async function pendingJobs(projectDirectory: string): Promise<PendingJob[]> {
+  const response = await fetch('/api/prompts?' + new URLSearchParams({ projectDirectory }), { cache: 'no-store' })
+  if (!response.ok) throw new Error('Could not check pending work.')
+  return response.json()
+}
+
+export function reconnect(job: PendingJob, report?: (message: string) => void) {
+  return waitForPrompt(Response.json(job, { status: 202 }), report)
+}
+
+export async function waitForPrompt(response: Response, report?: (message: string) => void) {
+  while (response.status === 202) {
+    const { id, retryAt, attempt } = await response.json()
+    const time = retryAt && new Date(retryAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+    const remaining = retryAt - Date.now()
+    if (attempt) report?.(remaining > 0 ? 'High demand · Retry ' + attempt + ' at ' + time : 'Retrying…')
+    await new Promise(resolve => setTimeout(resolve, remaining > 0 ? Math.min(remaining, 30000) : 3000))
+    for (;;) {
+      try {
+        const next = await fetch('/api/prompts/' + encodeURIComponent(id), { cache: 'no-store' })
+        if (next.status >= 500 && !next.headers.get('content-type')?.includes('application/json')) {
+          throw new Error('API restarting')
+        }
+        response = next
+        if (!attempt) report?.('')
+        break
+      } catch {
+        // Reconnect to the same job without submitting another prompt.
+        report?.('Reconnecting…')
+        await new Promise(resolve => setTimeout(resolve, 5000))
+      }
+    }
+  }
+  return response
+}
+
 export async function fetchVodEvents(
   projectDirectory: string,
   vod: Vod,
+  report?: (message: string) => void,
 ): Promise<{ events: FetchVodEventsResponse; transcriptReused: boolean }> {
-  const response = await fetch('/api/events/fetch', {
+  const response = await waitForPrompt(await fetch('/api/events/fetch', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ projectDirectory, vod }),
-  })
+  }), report)
 
   if (!response.ok) {
     const result = await response.json().catch(() => null) as { error?: unknown } | null
@@ -132,11 +179,11 @@ export async function loadDownloadedClipEventIDs(projectDirectory: string): Prom
 }
 
 export async function downloadVodEventClip(projectDirectory: string, eventID: string): Promise<void> {
-  const response = await fetch('/api/clips/download', {
+  const response = await waitForPrompt(await fetch('/api/clips/download', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ projectDirectory, eventID }),
-  })
+  }))
 
   if (!response.ok) {
     const result = await response.json().catch(() => null) as { error?: unknown } | null

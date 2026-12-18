@@ -1,7 +1,9 @@
+import { isOneDrivePath, localPath, portablePath } from './oneDrive.js'
 import { randomUUID } from 'node:crypto'
-import { readFile, stat, rename, unlink, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, stat, rename, unlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import type {
+  ShortformProject,
   AllocationTrack,
   Channel,
   LoreEvent,
@@ -17,6 +19,7 @@ const FILE_NAMES: Record<PersistenceCollection, string> = {
   vods: 'vods.json',
   events: 'events.json',
   allocationTracks: 'allocation-tracks.json',
+  shortformProjects: 'shortformProjects.json',
   projects: 'videoprojects.json',
 }
 
@@ -55,7 +58,7 @@ const isLoreEvent = (value: unknown): value is LoreEvent =>
   typeof value.description === 'string' &&
   (value.filepath === undefined ||
     (value.sourceType === 'manual' && typeof value.filepath === 'string' &&
-      (value.filepath === '' || path.win32.isAbsolute(value.filepath)))) &&
+      (value.filepath === '' || path.win32.isAbsolute(value.filepath) || isOneDrivePath(portablePath(value.filepath))))) &&
   (typeof value.shortsViable === 'boolean' || value.shortsViable === null) &&
   isStringArray(value.allocatedTracks) &&
   isStringArray(value.projectAllocations)
@@ -76,19 +79,27 @@ const validators: { [K in PersistenceCollection]: (value: unknown) => value is P
   events: isLoreEvent,
   allocationTracks: isAllocationTrack,
   projects: isVideoProject,
+  shortformProjects: (v: unknown): v is ShortformProject =>
+    isRecord(v) && typeof v.projectID === 'string' && /^(?:[a-f0-9]{8}|short-[a-f0-9-]{36})$/.test(v.projectID) &&
+    typeof v.projectName === 'string' && !!v.projectName.trim() &&
+    typeof v.creativeDirection === 'string' && ['Auto', 'Editing', 'Published'].includes(String(v.status)) &&
+    isStringArray(v.referencedEvents) && new Set(v.referencedEvents).size === v.referencedEvents.length,
 }
 
 export const isPersistenceCollection = (value: string): value is PersistenceCollection =>
   Object.hasOwn(FILE_NAMES, value)
 
 export const validateProjectDirectory = async (projectDirectory: unknown) => {
-  if (typeof projectDirectory !== 'string' || !path.win32.isAbsolute(projectDirectory)) {
+  if (typeof projectDirectory !== 'string') {
     throw new PersistenceValidationError('projectDirectory must be an absolute Windows path.')
   }
 
+  const directory = localPath(projectDirectory)
+  if (!directory) throw new PersistenceValidationError('Check the Windows path or configure OneDrive on this computer.')
+
   let directoryStats
   try {
-    directoryStats = await stat(projectDirectory)
+    directoryStats = await stat(directory)
   } catch (error) {
     if (isRecord(error) && error.code === 'ENOENT') {
       throw new PersistenceValidationError('The project directory does not exist.')
@@ -100,7 +111,7 @@ export const validateProjectDirectory = async (projectDirectory: unknown) => {
     throw new PersistenceValidationError('The project directory path is not a directory.')
   }
 
-  return path.win32.normalize(projectDirectory)
+  return path.win32.normalize(directory)
 }
 
 const validateData = <K extends PersistenceCollection>(collection: K, data: unknown): PersistedData[K] => {
@@ -136,6 +147,10 @@ const enqueueWrite = async (filePath: string, data: unknown) => {
   }
 }
 
+function portableEvents(events: LoreEvent[]) {
+  return events.map(event => event.filepath ? { ...event, filepath: portablePath(event.filepath) } : event)
+}
+
 export async function saveCollection<K extends PersistenceCollection>(
   collection: K,
   projectDirectory: unknown,
@@ -144,7 +159,17 @@ export async function saveCollection<K extends PersistenceCollection>(
   const directory = await validateProjectDirectory(projectDirectory)
   const validatedData = validateData(collection, data)
   const fileName = FILE_NAMES[collection]
-  await enqueueWrite(path.win32.join(directory, fileName), validatedData)
+  if (collection === 'shortformProjects') {
+    const projects = validatedData as ShortformProject[]
+    if (new Set(projects.map(p => p.projectID)).size !== projects.length) {
+      throw new PersistenceValidationError('Duplicate shortform project ID.')
+    }
+    for (const project of projects) {
+      await mkdir(path.join(directory, 'shortformVideos', project.projectID), { recursive: true })
+    }
+  }
+  await enqueueWrite(path.win32.join(directory, fileName),
+    collection === 'events' ? portableEvents(validatedData as LoreEvent[]) : validatedData)
   if (collection === 'projects') {
     try {
       await unlink(path.win32.join(directory, LEGACY_PROJECTS_FILE_NAME))
@@ -205,7 +230,7 @@ export async function loadCollection<K extends PersistenceCollection>(
     throw new Error(`Persisted file ${sourceFileName} has an invalid data format.`)
   }
 
-  return compatibleData as PersistedData[K]
+  return (collection === 'events' ? portableEvents(compatibleData as LoreEvent[]) : compatibleData) as PersistedData[K]
 }
 
 export const saveChannels = (projectDirectory: unknown, data: unknown) =>

@@ -35,8 +35,8 @@ client and server share the definitions in [shared/types/api.ts](shared/types/ap
 - `starttime` (`string`) — Start offset within the VOD in `HH:MM:SS.mmm` for extracted events. Manual events use an empty string.
 - `endtime` (`string`) — End offset within the VOD in `HH:MM:SS.mmm` for extracted events. Manual events use an empty string.
 - `description` (`string`) — Text describing what happened.
-- `filepath` (`string`, optional) — Absolute Windows path to media attached to
-  a manual event. Pasted images are saved under `media/manual-events/` in the
+- `filepath` (`string`, optional) — Manual event media under OneDrive uses a portable path such as
+  `OneDrive\Pictures\image.png`. Other files keep their absolute Windows paths. Pasted images are saved under `media/manual-events/` in the
   project directory.
 - `shortsViable` (`boolean` or `null`) — Suitability for a short-form clip, or `null` when unset.
 - `allocatedTracks` (`string[]`) — Allocation track names such as `Story` and `Devlog`.
@@ -53,6 +53,60 @@ Each entry is a non-empty string naming a track. The main Events lanes are
 - `projectName` (`string`) — Display name.
 - `projectType` — `Storyline` or `Devlog`.
 - `eventIDs` (`string[]`) — Event identifiers (`eventID`) included in the project.
+
+### Shortform projects (`shortformProjects.json`)
+
+Open **Shortform** in the top bar. Eligible event cards show duration when
+start and end times are available. A gold glow on the right indicates membership
+in at least one group. The library shows events marked
+`shortsViable: true`, newest first. Create a named draft, drop an event on
+New group, or select several and create together. Drop onto an existing
+group to reuse events. Each project represents one group and stores a stable projectID, projectName,
+referencedEvents (event IDs), creativeDirection and status. Empty drafts are
+allowed. Automatic status advances from Idea to Footage ready to a count of ready briefs or No viable story.
+Choose Editing or Published manually.
+Select a group and confirm **Delete group** to remove its entry from
+`shortformProjects.json`. All events, other groups, and the group's folder
+with its clips and briefs remain intact.
+
+Each new group uses the first eight hexadecimal UUID characters as its ID
+and folder name, for example `shortformVideos/8e6b12ad/`. New clip pairs use
+UTC event times and a short hash to distinguish simultaneous events, e.g.
+`2026-12-18T15-04-09.120Z-ca978112.mp4` and the matching VTT. Existing long
+IDs and prepared filenames remain valid. Gemini also receives clip numbers
+and event dates, with undated clips last. Cut times remain clip-local. Download one or all assigned
+clips there. Existing downloaded-clips pairs are copied, otherwise the original
+clipper runs with unchanged offsets and clip-local captions. Link manual events
+to MP4, MOV or WebM files. A same-name VTT is copied when available and must
+already use local time. Removing references keeps files on disk. Missing or
+unsupported events must be removed or supplied with video before generation.
+
+Completed footage cards glow green on the right. **Redownload** fetches a fresh
+VOD clip without reusing cached video. **Copy again** refreshes a manual video
+from its linked source. **Download all** keeps completed clips.
+
+A live download continues through an API restart. If the downloader also
+stops, click **Download** to start that clip again. LoreManor clears matching
+partial files in its clip staging folders on demand. It never appends bytes
+to a partial MP4. **Redownload** stages fresh footage before replacing a
+completed clip. An interrupted batch keeps its completed clips.
+
+Downloads and brief generation run independently per group. The active group
+is locked while processing. Switch groups, create another group, or work on
+video projects while it runs. Generate becomes available once all referenced
+videos and required VOD captions are ready.
+
+Save optional direction before generating. Generate sends the referenced
+videos with audio and available VTTs in chronological order to Gemini 4 Hydrogen
+Flex (medium thinking, low resolution, 2 fps). API charges may apply. The model can reorder
+beats and propose **zero to three Shorts total for the entire group**. Each
+brief can draw from multiple events and should have a distinct premise and
+payoff. One story gets one brief even if it spans many clips. The group shares
+one production status and one `EDITBRIEF.md` with a section per Short or a
+reason when none qualify. Earlier per-event outputs remain visible until
+regenerated. Regeneration archives
+the previous file in history/. Copy the folder path for the separate CapCut
+editing agent. No rendering or publishing runs in LoreManor.
 
 ## Data Model and Flow Diagram
 
@@ -101,10 +155,29 @@ flowchart LR
         end
     end
 
+    eventsJson -->|OneDrive media path| resolver["Server resolves local OneDrive folder"]
+    resolver --> images["Synced images and videos"]
+    images --> events
+    events -->|shortsViable| shorts["Shortform event groups"]
+    shorts --> shortData["shortformProjects.json"]
+    shortData -->|Group count and gold highlight| shorts
+    shorts -->|Delete group entry only| shortData
+    shorts -->|Prepare clips per group in background| folder["shortformVideos / 8-char ID / timestamped clips"]
+    shorts -->|Redownload one clip| clipper
+    videos -->|Copy existing pairs| folder
+    clipper -->|Missing clips| folder
+    folder -->|Generate with video and local captions| hydrogen["Gemini 4 Hydrogen Flex (medium thinking)"]
+    hydrogen --> brief["0–3 briefs per group / EDITBRIEF.md and history"]
+    brief --> shorts
     ytChannel --> fetchVodData
     fetchVods --> fetchVodData
     fetchVodData --> vods
     vods --> vodsJson
+    analyzeVideo & hydrogen -->|Explicit high demand| retryQueue["Server retries every 10 minutes"]
+    retryQueue -->|Retry status| shorts & extractEvents
+    retryQueue <--> jobFiles["Local job records"]
+    jobFiles <--> workers["Independent workers"]
+    workers --> clipper
     extractEvents --> analyzeVideo
     analyzeVideo --> clipper
     events --> eventsJson
@@ -157,7 +230,7 @@ requests to Express on port `3001`.
   event's datetime to the midpoint of its new neighbors.
   Use **Edit** on a manual event to update its date and time directly in local
   time. Saving moves the event to its new chronological position.
-- Manual events can link to an image or video by its absolute Windows filepath.
+- Manual events can link to an image or video by its OneDrive or absolute Windows path.
   Images preview on the event card. Paste an image onto a manual event card to
   attach it immediately, or paste it into the Media filepath or Description
   field in the Add/Edit manual event dialog; saving the dialog links it to that
@@ -211,11 +284,16 @@ requests to Express on port `3001`.
   persistence JSON files exist. The UI must not invent sample channels, VODs,
   events, or projects.
 - When no directory preference exists, the Settings dialog defaults to
-  `B:\OneDrive\Minecraft Stuff\Youtubing\LoreManor\GLMC`. A saved directory
+  `OneDrive\Minecraft Stuff\Youtubing\LoreManor\GLMC`. A saved directory
   overrides this default, and **Clear** persists an empty selection.
+- Sync the same OneDrive folders on each PC. The server resolves `OneDrive\` using
+  the Windows OneDrive environment variable (falling back to OneDriveConsumer or
+  OneDriveCommercial). Legacy drive-root and user-profile OneDrive paths resolve
+  on read and become portable on the next events save. Files outside OneDrive
+  are not copied or synced.
 - Domain data is persisted through `PUT /api/persistence/:collection`. Supported
   collections map to `channels.json`, `vods.json`, `events.json`,
-  `allocation-tracks.json`, and `videoprojects.json` in the active project directory.
+  `allocation-tracks.json`, `videoprojects.json`, and `shortformProjects.json` in the active project directory.
   The server validates each payload and replaces JSON files atomically. Existing
   `projects.json` files are loaded for compatibility and removed after the first
   successful save to `videoprojects.json`.
@@ -261,9 +339,18 @@ requests to Express on port `3001`.
   is configured. Existing
   browser-stored keys are moved into the selected project's folder. The key is
   not written to server logs. Event extraction uses `gemini-3.8-flash` through the
-  Gemini Interactions API Flex tier. Flex requests use a 15-minute timeout and
-  retry HTTP 429/503 responses with exponential backoff; they never fall back
-  to standard service. The server build copies the extraction prompt alongside
+  Gemini Interactions API Flex tier. Each Flex attempt has a 15-minute timeout. Event extraction and
+  group brief prompts retry every 10 minutes without an attempt limit while
+  Gemini explicitly reports high demand (HTTP 429 or 503). Other errors stop
+  immediately. The buttons show the scheduled retry time and active retries.
+  The server records jobs locally under `%USERPROFILE%\.loremanor\jobs`.
+  Reloading the page reconnects to active jobs. Workers run independently
+  of the API, so closing the page or restarting the API does not cancel work
+  or billing. After a worker stops, the server recovers queued prompts on
+  startup and checks again every 15 seconds. A saved answer can finish locally.
+  If dispatch was recorded but no answer or explicit rejection was saved,
+  automatic replay stops to avoid double billing. Finished jobs are retained
+  for 24 hours. The queue is per computer and does not sync through OneDrive. No fallback to standard service. The server build copies the extraction prompt alongside
   the compiled application.
 
 

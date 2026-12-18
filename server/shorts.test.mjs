@@ -1,0 +1,98 @@
+// Run on Windows with node --import tsx --test server/shorts.test.mjs
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtemp, mkdir, writeFile, readFile, readdir, rm } from 'node:fs/promises'
+import path from 'node:path'
+import { shortOperation } from './src/routes/shorts.ts'
+import { saveCollection } from './src/services/persistence.ts'
+import { eventFilePrefix } from './src/services/downloadedClips.ts'
+
+test('shorts prepare local media, request Hydrogen Flex and preserve prior briefs', async t => {
+  const root = await mkdtemp(path.join(process.cwd(), 'short-test-'))
+  t.after(async () => {
+    await rm(root, { recursive: true, force: true })
+  })
+  const projectID = crypto.randomUUID().slice(0, 8)
+  const project = { projectID, projectName: 'Test', referencedEvents: ['b','a'], status: 'Auto', creativeDirection: 'Funny' }
+  await saveCollection('shortformProjects', root, [project])
+  await assert.rejects(saveCollection('shortformProjects', root, [{ ...project, projectID: '../bad' }]))
+  const event = { eventID: 'a', sourceType: 'VOD', vodId: null, datetime: '2026-12-18T15:04:09.120Z', starttime: '', endtime: '',
+    description: '', shortsViable: true, allocatedTracks: [], projectAllocations: [] }
+  const filepath = path.join(root, 'manual.mp4')
+  await saveCollection('events', root, [event, { ...event, eventID: 'b', datetime: '2026-12-18T16:00:00.000Z', sourceType: 'manual', filepath }])
+  await mkdir(path.join(root, 'downloaded-clips'))
+  await mkdir(path.join(root, '.loremanor'))
+  await writeFile(path.join(root, '.loremanor/gemini-api-key'), 'mock')
+  const cache = path.join(root, 'downloaded-clips', eventFilePrefix('a'))
+  await writeFile(cache + '.mp4', 'video')
+  await writeFile(cache + '.vtt', 'WEBVTT')
+  const call = (action, eventID) => shortOperation(root, projectID, action, eventID)
+    .catch(error => ({ error: error.message }))
+  const folderPath = path.join(root, 'shortformVideos', projectID)
+  const partial = path.join(folderPath, '.clip-' + crypto.randomUUID() + '-Xx1234')
+  await mkdir(partial)
+  const stale = path.join(partial, '2026-12-18T15-04-09.120Z-ca978112.mp4.part')
+  await writeFile(stale, 'partial')
+  await writeFile(path.join(partial, 'other.mp4.part'), 'unrelated')
+  assert.ok((await call('download')).error)
+  await assert.rejects(readFile(stale), { code: 'ENOENT' })
+  assert.equal(await readFile(path.join(partial, 'other.mp4.part'), 'utf8'), 'unrelated')
+  assert.match((await call('generate')).error, /Prepare every referenced video first/)
+  await writeFile(filepath, 'manual')
+  const { ready, folder } = await call('download')
+  assert.deepEqual(ready, ['a','b'])
+  const clips = ['2026-12-18T15-04-09.120Z-ca978112', '2026-12-18T16-00-00.000Z-3e23e816']
+  assert.equal(path.basename(folder), projectID)
+  // The fixture has cached footage but no VOD to fetch from.
+  assert.ok((await call('redownload', 'a')).error)
+  assert.deepEqual((await call('details')).ready, ['a', 'b'])
+  await writeFile(filepath, 'updated video')
+  await call('download')
+  const manualClip = path.join(folder, clips[1] + '.mp4')
+  assert.equal(await readFile(manualClip, 'utf8'), 'manual')
+  await call('redownload', 'b')
+  assert.equal(await readFile(manualClip, 'utf8'), 'updated video')
+  assert.equal(await readFile(path.join(folder, clips[0] + '.vtt'), 'utf8'), 'WEBVTT')
+  let count = 3
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    if (url.includes('/upload/')) return new Response('', {headers:{'x-goog-upload-url':'mock'}})
+    if (url === 'mock') return Response.json({ file: { name:'files/test', state:'ACTIVE', uri:'test' } })
+    if (options.method === 'DELETE') return new Response('')
+    const body = JSON.parse(options.body)
+    assert.equal(body.model, 'gemini-4-hydrogen')
+    assert.equal(body.generation_config.thinking_level, 'medium')
+    assert.equal(body.service_tier, 'flex')
+    assert.equal(body.input[2].processing.fps, 2)
+    assert.equal(body.input[2].resolution, 'low')
+    assert.match(body.input[1].text, /Clip 1 of 2 .*2026-12-18T15:04/)
+    assert.match(body.input[3].text, /Clip 2 of 2 .*2026-12-18T16:00/)
+    const files = clips.map(name => name + '.mp4')
+    const briefs = Array.from({ length: count }, (_, i) => ({
+      title: 'Story ' + i, files, markdown: 'Cut list ' + i,
+    }))
+    return Response.json({ status:'completed', steps:[{type:'model_output',content:[{type:'text',text:JSON.stringify({ briefs, reason: 'No payoff' })}]}] })
+  })
+  const result = await call('generate')
+  assert.equal(result.current, true, result.error)
+  assert.equal(result.briefCount, 3)
+  assert.equal(result.brief.match(/^# Short /gm).length, 3)
+  assert.equal((await call('details')).briefCount, 3)
+  assert.ok(result.brief.includes(clips[0] + '.mp4, ' + clips[1] + '.mp4'))
+  count = 4
+  assert.ok((await call('generate')).error)
+  count = 0
+  const empty = await call('generate')
+  assert.equal(empty.current, true)
+  assert.equal(empty.briefCount, 0)
+  assert.equal(empty.brief, 'No payoff')
+  assert.equal((await readdir(path.join(folder,'history'))).length, 1)
+  const eventsBefore = await readFile(path.join(root, 'events.json'))
+  const other = { ...project, projectID: crypto.randomUUID().slice(0, 8) }
+  await saveCollection('shortformProjects', root, [project, other])
+  await saveCollection('shortformProjects', root, [other])
+  assert.deepEqual(JSON.parse(await readFile(path.join(root, 'shortformProjects.json'), 'utf8')), [other])
+  await saveCollection('shortformProjects', root, [])
+  assert.deepEqual(await readFile(path.join(root, 'events.json')), eventsBefore)
+  assert.equal(await readFile(path.join(folder, clips[0] + '.mp4'), 'utf8'), 'video')
+  assert.match(await readFile(path.join(folder, 'EDITBRIEF.md'), 'utf8'), /No payoff/)
+})

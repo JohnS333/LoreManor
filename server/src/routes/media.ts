@@ -1,3 +1,4 @@
+import { localPath } from '../services/oneDrive.js'
 import { stat } from 'node:fs/promises'
 import path from 'node:path'
 import { raw, Router, type Request, type Response, type NextFunction } from 'express'
@@ -62,15 +63,16 @@ mediaRouter.post(
 )
 
 mediaRouter.get('/media/file', async (request: Request, response: Response, next: NextFunction) => {
-  const filepath = request.query.filepath
+  const requested = request.query.filepath
+  const filepath = typeof requested === 'string' ? localPath(requested) : undefined
   if (typeof filepath !== 'string' || !path.win32.isAbsolute(filepath)) {
-    response.status(400).json({ error: 'filepath must be an absolute Windows path.' })
+    response.status(400).json({ error: 'Check the media path and local OneDrive configuration.' })
     return
   }
 
   try {
     const events = await loadCollection('events', request.query.projectDirectory)
-    if (!events.some((event) => event.filepath === filepath)) {
+    if (!events.some((event) => event.filepath && localPath(event.filepath) === filepath)) {
       response.status(404).json({ error: 'Media file is not attached to an event in this project.' })
       return
     }

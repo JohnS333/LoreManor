@@ -1,6 +1,7 @@
+import { checkpoint } from './jobs.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { spawn } from 'node:child_process'
-import { mkdir, mkdtemp, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, rename, rm, rmdir, stat, unlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { LoreEvent, Vod } from '../../../shared/types/api.js'
@@ -21,10 +22,19 @@ export class ClipDownloadError extends Error {}
 const isNodeError = (error: unknown): error is NodeJS.ErrnoException =>
   error instanceof Error && 'code' in error
 
-const eventFilePrefix = (eventID: string) => {
+export const eventFilePrefix = (eventID: string) => {
   const readableID = eventID.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 80) || 'event'
   const uniqueSuffix = createHash('sha256').update(eventID).digest('hex').slice(0, 12)
   return `${readableID}-${uniqueSuffix}`
+}
+
+export function shortClipPrefix(event: LoreEvent) {
+  const time = Date.parse(event.datetime || '')
+  const timestamp = Number.isFinite(time)
+    ? new Date(time).toISOString().replaceAll(':', '-')
+    : 'undated'
+  const suffix = createHash('sha256').update(event.eventID).digest('hex').slice(0, 8)
+  return timestamp + '-' + suffix
 }
 
 const parseVttTimestamp = (value: string): number | null => {
@@ -107,6 +117,7 @@ const runClipper = (vod: Vod, event: LoreEvent, outputPath: string) =>
       [CLIPPER_PATH, vod.videoURL, event.starttime, event.endtime, outputPath],
       { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] },
     )
+    checkpoint({ child: child.pid })
     let stderr = ''
     let settled = false
     const timeout = setTimeout(() => {
@@ -186,17 +197,42 @@ export async function listDownloadedClipEventIDs(projectDirectoryInput: unknown)
     .map((event) => event.eventID)
 }
 
-export async function downloadVodEventClip(projectDirectoryInput: unknown, eventIDInput: unknown) {
+// Only run after the queue has given this job exclusive use of the clip.
+export async function clearPartialClip(directory: string, prefix: string) {
+  const entries = await readdir(directory, { withFileTypes: true })
+  const scratchFiles = new Set([prefix + '.mp4.part', prefix + '.mp4', prefix + '.vtt'])
+  for (const entry of entries) {
+    if (entry.isFile() && entry.name === prefix + '.mp4.part') {
+      await unlink(path.join(directory, entry.name))
+    }
+    if (!entry.isDirectory() || !/^\.clip-[a-f0-9-]{36}(?:-[a-zA-Z0-9]{6})?$/.test(entry.name)) continue
+    const scratch = path.join(directory, entry.name)
+    const files = await readdir(scratch, { withFileTypes: true }).catch(error => {
+      if (isNodeError(error) && error.code === 'ENOENT') return []
+      throw error
+    })
+    const matching = files.filter(item => item.isFile() && scratchFiles.has(item.name))
+    if (!matching.length) continue
+    for (const item of matching) await unlink(path.join(scratch, item.name))
+    if (matching.length === files.length) await rmdir(scratch)
+  }
+}
+
+export async function downloadVodEventClip(projectDirectoryInput: unknown, eventIDInput: unknown, destination?: string, legacyName = false) {
   const projectDirectory = await validateProjectDirectory(projectDirectoryInput)
   if (typeof eventIDInput !== 'string' || !eventIDInput.trim()) {
     throw new ClipDownloadValidationError('eventID must be a non-empty string.')
   }
 
   const { event, vod, start, end } = await getEventAndVod(projectDirectory, eventIDInput)
-  const downloadDirectory = path.win32.join(projectDirectory, DOWNLOAD_DIRECTORY)
+  const downloadDirectory = destination ?? path.win32.join(projectDirectory, DOWNLOAD_DIRECTORY)
   await mkdir(downloadDirectory, { recursive: true })
-  const prefix = eventFilePrefix(event.eventID)
-  const stagingDirectory = await mkdtemp(path.win32.join(downloadDirectory, `.clip-${randomUUID()}-`))
+  const prefix = destination && !legacyName ? shortClipPrefix(event) : eventFilePrefix(event.eventID)
+  if (!destination) {
+    const complete = await listDownloadedClipEventIDs(projectDirectory)
+    if (!complete.includes(eventIDInput)) await clearPartialClip(downloadDirectory, prefix)
+  }
+  const stagingDirectory = await mkdtemp(path.join(downloadDirectory, '.clip-' + randomUUID() + '-'))
   const stagedMp4Path = path.win32.join(stagingDirectory, `${prefix}.mp4`)
   const stagedVttPath = path.win32.join(stagingDirectory, `${prefix}.vtt`)
   const finalMp4Path = path.win32.join(downloadDirectory, `${prefix}.mp4`)
@@ -207,6 +243,7 @@ export async function downloadVodEventClip(projectDirectoryInput: unknown, event
     const segmentVtt = createSegmentVtt(transcript, start, end)
     await writeFile(stagedVttPath, segmentVtt, 'utf8')
     await runClipper(vod, event, stagedMp4Path)
+    checkpoint({ child: undefined })
     const clipStats = await stat(stagedMp4Path)
     if (!clipStats.isFile() || clipStats.size === 0) {
       throw new ClipDownloadError('clipper.py completed without creating a valid MP4 clip.')

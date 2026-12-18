@@ -1,3 +1,5 @@
+import { promptRouter, recoverJobs } from './routes/promptQueue.js'
+import { shortsRouter } from './routes/shorts.js'
 import cors from 'cors'
 import express from 'express'
 import { eventsRouter } from './routes/events.js'
@@ -11,6 +13,8 @@ const port = Number(process.env.PORT) || 3001
 
 app.use(cors())
 app.use(express.json({ limit: '2mb' }))
+app.use('/api', promptRouter)
+app.use('/api', shortsRouter)
 app.use('/api', healthRouter)
 app.use('/api', eventsRouter)
 app.use('/api', mediaRouter)
@@ -23,5 +27,7 @@ app.use((error: unknown, _request: express.Request, response: express.Response, 
 })
 
 app.listen(port, () => {
+  recoverJobs()
+  setInterval(recoverJobs, 15000).unref()
   console.log(`LoreManor API listening on http://localhost:${port}`)
 })

@@ -1,10 +1,13 @@
+import { pendingJobs, reconnect } from './services/api'
+import { getEventDurationLabel, parseTimestampSeconds } from './eventDuration'
+import { Shorts } from './Shorts'
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent as ReactClipboardEvent, type DragEvent as ReactDragEvent, type FormEvent, type PointerEvent, type RefObject } from 'react'
 import type { Channel, EventSourceType, LoreEvent, VideoProject, Vod } from '../../shared/types/api'
 import { attachManualEventImage, downloadVodEventClip, fetchChannelVods, fetchVodEvents, getGeminiApiKeyStatus, loadChannels, loadDownloadedClipEventIDs, loadEvents, loadProjects, loadVods, removeGeminiApiKey, saveChannels, saveEvents, saveGeminiApiKey as persistGeminiApiKey, saveProjects, saveVods, uploadManualEventImage } from './services/api'
 import './App.css'
 
 const PROJECT_DIRECTORY_STORAGE_KEY = 'loreManor.projectDirectory'
-const DEFAULT_PROJECT_DIRECTORY = 'B:\\OneDrive\\Minecraft Stuff\\Youtubing\\LoreManor\\GLMC'
+const DEFAULT_PROJECT_DIRECTORY = 'OneDrive\\Minecraft Stuff\\Youtubing\\LoreManor\\GLMC'
 const GEMINI_API_KEY_STORAGE_KEY = 'loreManor.geminiApiKey'
 const EVENT_LANES = ['Devlog', 'Story'] as const
 const EVENT_SPANS = {
@@ -39,25 +42,6 @@ const getVodColor = (videoID: string) => {
   return `hsl(${hash % 360} 65% 68%)`
 }
 
-const parseTimestampSeconds = (timestamp: string) => {
-  const hmsMatch = /^(\d+):([0-5]\d):([0-5]\d)(?:\.(\d+))?$/.exec(timestamp.trim())
-  if (hmsMatch) {
-    const [, hours, minutes, seconds, fraction] = hmsMatch
-    const totalSeconds = Number(hours) * 3600 + Number(minutes) * 60 +
-      Number(seconds) + (fraction ? Number(`0.${fraction}`) : 0)
-    return Number.isFinite(totalSeconds) ? totalSeconds : null
-  }
-
-  const msMatch = /^(\d+):([0-5]\d)(?:\.(\d+))?$/.exec(timestamp.trim())
-  if (msMatch) {
-    const [, minutes, seconds, fraction] = msMatch
-    const totalSeconds = Number(minutes) * 60 + Number(seconds) + (fraction ? Number(`0.${fraction}`) : 0)
-    return Number.isFinite(totalSeconds) ? totalSeconds : null
-  }
-
-  return null
-}
-
 const getVodEventDatetime = (vod: Vod, starttime: string) => {
   const vodTimestamp = Date.parse(vod.datetime)
   const startSeconds = parseTimestampSeconds(starttime)
@@ -85,28 +69,11 @@ const getMediaKind = (filepath: string) => {
   return null
 }
 
-const isAbsoluteWindowsMediaPath = (filepath: string) =>
-  /^[a-zA-Z]:[\\/]/.test(filepath) || /^\\\\[^\\]+\\[^\\]+/.test(filepath)
+const isWindowsMediaPath = (filepath: string) =>
+  /^OneDrive[\\/]/i.test(filepath) || /^[a-zA-Z]:[\\/]/.test(filepath) || /^\\\\[^\\]+\\[^\\]+/.test(filepath)
 
 const getMediaUrl = (filepath: string, projectDirectory: string) =>
   `/api/media/file?${new URLSearchParams({ filepath, projectDirectory })}`
-
-const getEventDurationLabel = (event: LoreEvent) => {
-  const startSeconds = parseTimestampSeconds(event.starttime)
-  const endSeconds = parseTimestampSeconds(event.endtime)
-  if (startSeconds === null || endSeconds === null) return null
-
-  const totalSeconds = Math.round(endSeconds - startSeconds)
-  if (totalSeconds < 0) return null
-
-  const hours = Math.floor(totalSeconds / 3600)
-  const minutes = Math.floor((totalSeconds % 3600) / 60)
-  const seconds = totalSeconds % 60
-
-  if (hours > 0) return seconds > 0 ? `${hours}h ${minutes}m ${seconds}s` : `${hours}h ${minutes}m`
-  if (minutes > 0) return seconds > 0 ? `${minutes}m ${seconds}s` : `${minutes}m`
-  return `${seconds}s`
-}
 
 const getEventDateTimeLabel = (event: LoreEvent) => {
   if (event.datetime && Number.isFinite(Date.parse(event.datetime))) {
@@ -170,6 +137,7 @@ const computeInsertionDatetime = (above?: LoreEvent, below?: LoreEvent): string 
 }
 
 const isWindowsDirectory = (directory: string) =>
+  /^OneDrive(?:[\\/]|$)/i.test(directory) ||
   /^[a-zA-Z]:\\(?:[^<>:"/\\|?*]+\\?)*$/.test(directory) ||
   /^\\\\[^<>:"/\\|?*]+\\[^<>:"/\\|?*]+(?:\\[^<>:"/\\|?*]+)*\\?$/.test(directory)
 
@@ -465,6 +433,7 @@ function ConnectorOverlay({ tracksRef, events, vods, videoProjects, storyboardVi
 function App() {
   const [channels, setChannels] = useState<Channel[]>([])
   const [vods, setVods] = useState<Vod[]>([])
+  const [shorts, setShorts] = useState<boolean | null>(null)
   const [events, setEvents] = useState<LoreEvent[]>([])
   const [videoProjects, setVideoProjects] = useState<VideoProject[]>([])
   const [projectDirectory, setProjectDirectory] = useState(getStoredProjectDirectory)
@@ -503,6 +472,7 @@ function App() {
   const [videoProjectTitleDraft, setVideoProjectTitleDraft] = useState('')
   const [videoProjectTypeDraft, setVideoProjectTypeDraft] = useState<VideoProject['projectType']>('Storyline')
   const [storyboardDrag, setStoryboardDrag] = useState<{ eventID: string; sourceProjectID: string | null } | null>(null)
+  const [extractionStatus, setExtractionStatus] = useState('')
   const [extractingVideoID, setExtractingVideoID] = useState<string | null>(null)
   const [eventExtractionError, setEventExtractionError] = useState('')
   const [eventExtractionNotice, setEventExtractionNotice] = useState('')
@@ -684,6 +654,44 @@ function App() {
     if (!projectDirectory) return
 
     let isCurrent = true
+    void pendingJobs(projectDirectory).then(jobs => {
+      if (!isCurrent) return
+      for (const job of jobs) {
+        const id = job.eventID
+        if (job.action === 'clip' && id) {
+          setDownloadingClipEventIDs(current => new Set(current).add(id))
+          void reconnect(job).then(async response => {
+            if (!response.ok) throw new Error((await response.json()).error)
+            if (isCurrent) setDownloadedClipEventIDs(current => new Set(current).add(id))
+          }).catch(error => {
+            if (isCurrent) setClipDownloadError({ eventID: id, message: String(error) })
+          }).finally(() => {
+            if (isCurrent) setDownloadingClipEventIDs(current => {
+              const next = new Set(current)
+              next.delete(id)
+              return next
+            })
+          })
+        } else if (job.action === 'extract' && job.videoID) {
+          setExtractingVideoID(job.videoID)
+          void reconnect(job, setExtractionStatus).then(async response => {
+            if (!response.ok) throw new Error((await response.json()).error)
+            const [saved, sources] = await Promise.all([loadEvents(projectDirectory), loadVods(projectDirectory)])
+            if (isCurrent) {
+              setEvents(sortEventsNewestFirst(normalizeEventAllocations(saved)))
+              setVods(sources)
+            }
+          }).catch(error => {
+            if (isCurrent) setEventExtractionError(String(error))
+          }).finally(() => {
+            if (isCurrent) {
+              setExtractingVideoID(null)
+              setExtractionStatus('')
+            }
+          })
+        }
+      }
+    }).catch(error => { if (isCurrent) setClipDownloadStatusError(String(error)) })
     loadDownloadedClipEventIDs(projectDirectory)
       .then((eventIDs) => {
         if (isCurrent) {
@@ -717,7 +725,7 @@ function App() {
     const directory = directoryDraft.trim()
 
     if (!isWindowsDirectory(directory)) {
-      setDirectoryError('Enter an absolute Windows path, such as C:\\LoreManor.')
+      setDirectoryError('Enter a OneDrive path or an absolute Windows path.')
       return
     }
     if (directory === projectDirectory) {
@@ -920,7 +928,7 @@ function App() {
     setEventExtractionNotice('')
 
     try {
-      const result = await fetchVodEvents(projectDirectory, vod)
+      const result = await fetchVodEvents(projectDirectory, vod, setExtractionStatus)
       const updatedEvents = sortEventsNewestFirst(normalizeEventAllocations([
         ...events.filter((event) => !(event.sourceType === 'VOD' && event.vodId === vod.videoID)),
         ...result.events,
@@ -945,6 +953,7 @@ function App() {
     } catch (error) {
       setEventExtractionError(error instanceof Error ? error.message : `Unable to extract events from ${vod.vodTitle}.`)
     } finally {
+      setExtractionStatus('')
       setExtractingVideoID(null)
     }
   }
@@ -1176,8 +1185,8 @@ function App() {
       ? newEventSourceType === 'manual'
       : editedEvent?.sourceType === 'manual'
     const filepath = filepathDraft.trim()
-    if (savesManualEvent && filepath && !isAbsoluteWindowsMediaPath(filepath)) {
-      setEventSaveError('Enter an absolute Windows filepath for the media attachment.')
+    if (savesManualEvent && filepath && !isWindowsMediaPath(filepath)) {
+      setEventSaveError('Enter a OneDrive path or absolute Windows filepath for the media attachment.')
       return
     }
     if (savesManualEvent && filepath && !getMediaKind(filepath)) {
@@ -1680,7 +1689,8 @@ function App() {
           )}
         </div>
         <div className="topbar-actions">
-          <button className="secondary-button" type="button" onClick={() => setStoryboardView(true)}>
+          <button className="secondary-button" onClick={() => setShorts(!shorts)}>{shorts ? 'Events' : 'Shortform'}</button>
+          <button className="secondary-button" type="button" onClick={() => { if (shorts) setShorts(false); setStoryboardView(true) }}>
             <span className="folder-icon" aria-hidden="true">⌑</span>
             Projects
             <span className="count">{videoProjects.length}</span>
@@ -1689,7 +1699,8 @@ function App() {
         </div>
       </header>
 
-      <div className="tracks" ref={tracksRef}>
+      {shorts !== null && <Shorts visible={shorts} key={projectDirectory} projectDirectory={projectDirectory} events={events} vods={vods} />}
+      {!shorts && <div className="tracks" ref={tracksRef}>
         <ConnectorOverlay
           tracksRef={tracksRef}
           events={events}
@@ -1784,7 +1795,7 @@ function App() {
                       onClick={() => void extractEventsForVod(vod)}
                       disabled={eventWritesDisabled}
                     >
-                      {extractingVideoID === vod.videoID ? 'Extracting…' : 'Extract events'}
+                      {extractingVideoID === vod.videoID ? extractionStatus || 'Extracting…' : 'Extract events'}
                     </button>
                     {vod.extractedEvents && (
                       <button
@@ -2128,7 +2139,7 @@ function App() {
           </div>
           )}
         </section>
-      </div>
+      </div>}
 
       {settingsOpen && (
         <div className="modal-backdrop" role="presentation" onMouseDown={() => setSettingsOpen(false)}>

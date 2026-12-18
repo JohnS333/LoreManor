@@ -1,6 +1,7 @@
 // Run on Windows with node --import tsx --test server/shorts.test.mjs
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { mkdtemp, mkdir, writeFile, readFile, readdir, rm } from 'node:fs/promises'
 import path from 'node:path'
 import { shortOperation } from './src/routes/shorts.ts'
@@ -82,6 +83,23 @@ test('shorts prepare local media, request Hydrogen Standard and preserve prior b
   project.projectName = 'Lightning "experiment"'
   await saveCollection('shortformProjects', root, [project])
   assert.equal((await call('details')).current, false)
+  const briefPath = path.join(folder, 'EDITBRIEF.md')
+  const legacySignature = createHash('sha256').update(JSON.stringify([
+    ['a', 'b'],
+    ['2026-12-18T15:04:09.120Z', '2026-12-18T16:00:00.000Z'],
+    project.creativeDirection,
+  ])).digest('hex')
+  const savedBrief = await readFile(briefPath, 'utf8')
+  await writeFile(briefPath, savedBrief.replace(/^<!-- group [a-f0-9]{64}/, '<!-- group ' + legacySignature))
+  const legacyDetails = await call('details')
+  assert.equal(legacyDetails.current, true)
+  assert.equal(legacyDetails.briefCount, 3)
+  const priorDirection = project.creativeDirection
+  project.creativeDirection = 'Different direction'
+  await saveCollection('shortformProjects', root, [project])
+  assert.equal((await call('details')).current, false)
+  project.creativeDirection = priorDirection
+  await saveCollection('shortformProjects', root, [project])
   assert.ok(result.brief.includes(clips[0] + '.mp4, ' + clips[1] + '.mp4'))
   count = 4
   assert.ok((await call('generate')).error)

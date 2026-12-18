@@ -117,6 +117,23 @@ export function Shorts({ visible, projectDirectory, events, vods }: Props) {
     })
   }
 
+  async function openGroupFolder(group: Project) {
+    setError('')
+    try {
+      const response = await fetch('/api/shorts/open-folder', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ projectDirectory, projectID: group.projectID }),
+      })
+      if (!response.ok) {
+        const result = await response.json().catch(() => null)
+        throw new Error(result?.error || 'Could not open the group folder.')
+      }
+    } catch (error) {
+      setError(error instanceof Error ? error.message : 'Could not open the group folder.')
+    }
+  }
+
   function create(ids: string[]) {
     const name = window.prompt('Name your event group', 'Group ' + (projects.length + 1))?.trim()
     if (!name) return
@@ -215,61 +232,63 @@ export function Shorts({ visible, projectDirectory, events, vods }: Props) {
       {error && <p role="alert">{error}</p>}
       {failures[selected] && <p role="alert">{failures[selected]}</p>}
       {!active && !busy && <><h2>Group related events</h2><p>Drag an event onto New group or select several events to combine them.</p></>}
-      {active && <fieldset disabled={!!busy || !!job} key={selected}>
+      {active && <div key={selected}>
         <h2>{active.projectName}</h2>
         <div className="short-actions">
-          <button onClick={() => {
+          <button disabled={!!busy || !!job} onClick={() => {
             const name = window.prompt('Rename group', active.projectName)?.trim()
             if (name) save({ ...active, projectName: name })
           }}>Rename</button>
-          <select aria-label="Production status" value={active.status} onChange={e => save({ ...active, status: e.target.value as Project['status'] })}>
+          <select disabled={!!busy || !!job} aria-label="Production status" value={active.status} onChange={e => save({ ...active, status: e.target.value as Project['status'] })}>
             <option value="Auto">Automatic</option><option>Editing</option><option>Published</option>
           </select>
-          {info && <button title={info.folder} onClick={() => void navigator.clipboard.writeText(info.folder)}>Copy folder path</button>}
-          <button type="button" className="short-delete" onClick={() => deleteGroup(active)}>Delete group</button>
+          <button type="button" title={info?.folder} onClick={() => void openGroupFolder(active)}>Open file location</button>
+          <button type="button" disabled={!!busy || !!job} className="short-delete" onClick={() => deleteGroup(active)}>Delete group</button>
         </div>
-        <h3>Group footage · {info?.ready.length || 0}/{active.referencedEvents.length}</h3>
-        {!active.referencedEvents.length && <p>Drag events onto this group in the middle column.</p>}
-        {[...refs.map(e => e.eventID), ...missing].map(id => {
-          const event = refs.find(e => e.eventID === id)
-          const ready = info?.ready.includes(id)
-          const downloading = job?.action === 'download' && (job.eventID === id || (!job.eventID && !ready))
-          return <div key={id} className="short-source" data-ready={ready && !downloading}>
-            <span>{event ? event.description || id : 'Missing event · ' + id}</span>
-            {event && <button disabled={!!job} onClick={() => void process('download', id)}>
-              {downloading ? 'Downloading…' : event.sourceType === 'VOD'
-                ? ready ? 'Redownload' : 'Download'
-                : ready ? 'Copy again' : 'Copy video'}
-            </button>}
-            <button aria-label="Remove reference" onClick={() => save({ ...active, referencedEvents: active.referencedEvents.filter(i => i !== id) })}>×</button>
-          </div>
-        })}
-        {!!refs.length && <button disabled={!!job} onClick={() => void process('download')}>{job?.action === 'download' && !job.eventID ? 'Downloading…' : 'Download all'}</button>}
-        <h3>Creative direction</h3>
-        <form onSubmit={e => {
-          e.preventDefault()
-          save({ ...active, creativeDirection: String(new FormData(e.currentTarget).get('direction')) })
-        }}>
-          <textarea name="direction" aria-label="Creative direction" placeholder="Optional focus, tone or constraints" defaultValue={active.creativeDirection}/>
-          <button>Save direction</button>
-        </form>
-        <h3>Group briefs{info?.current && ` · ${info.briefCount} of 3`}</h3>
-        <p>Gemini uses the group name as context and can choose its own story and title. Send prepared videos, audio, captions and saved direction to Gemini 4 Hydrogen Standard with medium thinking at 2 fps, low resolution. The whole group can yield 0–3 distinct Shorts.</p>
-        <button className="short-generate" disabled={!complete || !!job} onClick={() => void process('generate')}>{job?.action === 'generate' ? job.status || 'Generating…' : info?.brief ? 'Regenerate group briefs' : 'Generate group briefs'}</button>
-        {info?.brief && <>
-          {!info.current && <p>{info.briefCount === null
-            ? 'Earlier per-event output. Regenerate to plan this group together.'
-            : 'The group has changed. These results are from an earlier version.'}</p>}
-          {info.briefCount === 0 && <h3>No viable story found</h3>}
-          {info.briefCount ? info.brief.split(/\n\n---\n\n(?=# Short [1-3] — )/).map((section, index) => {
-            const [heading, ...body] = section.split('\n')
-            return <details key={index} open={info.briefCount === 1}>
-              <summary>{heading.replace(/^# /, '')}</summary>
-              <pre>{body.join('\n').trim()}</pre>
-            </details>
-          }) : <pre>{info.brief}</pre>}
-        </>}
-      </fieldset>}
+        <fieldset disabled={!!busy || !!job}>
+          <h3>Group footage · {info?.ready.length || 0}/{active.referencedEvents.length}</h3>
+          {!active.referencedEvents.length && <p>Drag events onto this group in the middle column.</p>}
+          {[...refs.map(e => e.eventID), ...missing].map(id => {
+            const event = refs.find(e => e.eventID === id)
+            const ready = info?.ready.includes(id)
+            const downloading = job?.action === 'download' && (job.eventID === id || (!job.eventID && !ready))
+            return <div key={id} className="short-source" data-ready={ready && !downloading}>
+              <span>{event ? event.description || id : 'Missing event · ' + id}</span>
+              {event && <button disabled={!!job} onClick={() => void process('download', id)}>
+                {downloading ? 'Downloading…' : event.sourceType === 'VOD'
+                  ? ready ? 'Redownload' : 'Download'
+                  : ready ? 'Copy again' : 'Copy video'}
+              </button>}
+              <button aria-label="Remove reference" onClick={() => save({ ...active, referencedEvents: active.referencedEvents.filter(i => i !== id) })}>×</button>
+            </div>
+          })}
+          {!!refs.length && <button disabled={!!job} onClick={() => void process('download')}>{job?.action === 'download' && !job.eventID ? 'Downloading…' : 'Download all'}</button>}
+          <h3>Creative direction</h3>
+          <form onSubmit={e => {
+            e.preventDefault()
+            save({ ...active, creativeDirection: String(new FormData(e.currentTarget).get('direction')) })
+          }}>
+            <textarea name="direction" aria-label="Creative direction" placeholder="Optional focus, tone or constraints" defaultValue={active.creativeDirection}/>
+            <button>Save direction</button>
+          </form>
+          <h3>Group briefs{info?.current && ` · ${info.briefCount} of 3`}</h3>
+          <p>Gemini uses the group name as context and can choose its own story and title. Send prepared videos, audio, captions and saved direction to Gemini 4 Hydrogen Standard with medium thinking at 2 fps, low resolution. The whole group can yield 0–3 distinct Shorts.</p>
+          <button className="short-generate" disabled={!complete || !!job} onClick={() => void process('generate')}>{job?.action === 'generate' ? job.status || 'Generating…' : info?.brief ? 'Regenerate group briefs' : 'Generate group briefs'}</button>
+          {info?.brief && <>
+            {!info.current && <p>{info.briefCount === null
+              ? 'Earlier per-event output. Regenerate to plan this group together.'
+              : 'The group has changed. These results are from an earlier version.'}</p>}
+            {info.briefCount === 0 && <h3>No viable story found</h3>}
+            {info.briefCount ? info.brief.split(/\n\n---\n\n(?=# Short [1-3] — )/).map((section, index) => {
+              const [heading, ...body] = section.split('\n')
+              return <details key={index} open={info.briefCount === 1}>
+                <summary>{heading.replace(/^# /, '')}</summary>
+                <pre>{body.join('\n').trim()}</pre>
+              </details>
+            }) : <pre>{info.brief}</pre>}
+          </>}
+        </fieldset>
+      </div>}
     </section>
   </div>
 }

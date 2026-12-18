@@ -1,5 +1,6 @@
 import { enqueue } from './promptQueue.js'
 import { Router } from 'express'
+import { spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { copyFile, mkdir, rm, readFile, rename, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
@@ -36,6 +37,30 @@ shortsRouter.post('/shorts/:action', async (req, res) => {
   const action = req.params.action
   if (action === 'details') {
     res.json(await shortOperation(projectDirectory, projectID, action))
+  } else if (action === 'open-folder') {
+    try {
+      const root = await validateProjectDirectory(projectDirectory)
+      const projects = await loadCollection('shortformProjects', root)
+      const project = projects.find(p => p.projectID === projectID)
+      if (!project) {
+        res.status(404).json({ error: 'Shortform group not found.' })
+        return
+      }
+
+      const folder = path.join(root, 'shortformVideos', project.projectID)
+      await mkdir(folder, { recursive: true })
+      await new Promise<void>((resolve, reject) => {
+        const explorer = spawn('explorer.exe', [folder], { detached: true, stdio: 'ignore' })
+        explorer.once('error', reject)
+        explorer.once('spawn', () => {
+          explorer.unref()
+          resolve()
+        })
+      })
+      res.json({ opened: true })
+    } catch (error) {
+      res.status(400).json({ error: error instanceof Error ? error.message : 'Could not open the group folder.' })
+    }
   } else if (action === 'download' || action === 'redownload' || action === 'generate') {
     await enqueue({ projectDirectory, projectID, eventID, action }, res)
   } else res.sendStatus(404)
@@ -105,6 +130,8 @@ export async function shortOperation(projectDirectory: string, projectID: string
   const briefPath = path.join(folder, 'EDITBRIEF.md')
   let brief = await exists(briefPath) ? await readFile(briefPath, 'utf8') : ''
   const signature = createHash('sha256').update(JSON.stringify([ready, dates, project.projectName, project.creativeDirection])).digest('hex')
+  // Workers started before group names became prompt context can still finish using the earlier signature.
+  const legacySignature = createHash('sha256').update(JSON.stringify([ready, dates, project.creativeDirection])).digest('hex')
   const marker = '<!-- group ' + signature + ' '
   if (action === 'generate') {
     if (!files.length || files.length !== project.referencedEvents.length) throw new Error('Prepare every referenced video first.')
@@ -121,9 +148,10 @@ export async function shortOperation(projectDirectory: string, projectID: string
     await writeFile(temp, brief)
     await rename(temp, briefPath)
   }
-  const header = /^<!-- group [a-f0-9]{64} ([0-3]) -->/.exec(brief)
-  const briefCount = header ? Number(header[1]) : null
-  const current = !!header && brief.startsWith(marker) && ready.length === project.referencedEvents.length
+  const header = /^<!-- group ([a-f0-9]{64}) ([0-3]) -->/.exec(brief)
+  const briefCount = header ? Number(header[2]) : null
+  const current = !!header && (header[1] === signature || header[1] === legacySignature) &&
+    ready.length === project.referencedEvents.length
   return { ready, folder, current, briefCount,
     brief: brief.replace(/^<!-- .* -->\n/, '') }
 }

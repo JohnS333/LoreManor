@@ -64,7 +64,9 @@ New group, or select several and create together. Drop onto an existing
 group to reuse events. Each project represents one group and stores a stable projectID, projectName,
 referencedEvents (event IDs), creativeDirection and status. Empty drafts are
 allowed. Automatic status advances from Idea to Footage ready to a count of ready briefs or No viable story.
-Choose Editing or Published manually.
+Event group cards glow green on the right when a current brief is ready.
+Choosing Editing or Published manually changes the glow to light blue or
+dark blue, respectively.
 Select a group and confirm **Delete group** to remove its entry from
 `shortformProjects.json`. All events, other groups, and the group's folder
 with its clips and briefs remain intact.
@@ -96,9 +98,12 @@ is locked while processing. Switch groups, create another group, or work on
 video projects while it runs. Generate becomes available once all referenced
 videos and required VOD captions are ready.
 
+Gemini uses the saved group name as a clue to why the clips belong together.
+It can choose a different angle and title based on the footage. Renaming a
+group marks its previous briefs as outdated without triggering a new request.
 Save optional direction before generating. Generate sends the referenced
 videos with audio and available VTTs in chronological order to Gemini 4 Hydrogen
-Flex (medium thinking, low resolution, 2 fps). API charges may apply. The model can reorder
+Standard (medium thinking, low resolution, 2 fps). API charges may apply. The model can reorder
 beats and propose **zero to three Shorts total for the entire group**. Each
 brief can draw from multiple events and should have a distinct premise and
 payoff. One story gets one brief even if it spans many clips. The group shares
@@ -160,13 +165,14 @@ flowchart LR
     images --> events
     events -->|shortsViable| shorts["Shortform event groups"]
     shorts --> shortData["shortformProjects.json"]
-    shortData -->|Group count and gold highlight| shorts
+    shortData -->|Event membership and group status highlights| shorts
     shorts -->|Delete group entry only| shortData
     shorts -->|Prepare clips per group in background| folder["shortformVideos / 8-char ID / timestamped clips"]
     shorts -->|Redownload one clip| clipper
     videos -->|Copy existing pairs| folder
     clipper -->|Missing clips| folder
-    folder -->|Generate with video and local captions| hydrogen["Gemini 4 Hydrogen Flex (medium thinking)"]
+    shortData -->|Group name and creative direction| hydrogen
+    folder -->|Generate with video and local captions| hydrogen["Gemini 4 Hydrogen Standard (medium thinking)"]
     hydrogen --> brief["0–3 briefs per group / EDITBRIEF.md and history"]
     brief --> shorts
     ytChannel --> fetchVodData
@@ -340,7 +346,7 @@ requests to Express on port `3001`.
   is configured. Existing
   browser-stored keys are moved into the selected project's folder. The key is
   not written to server logs. Event extraction uses `gemini-3.8-flash` through the
-  Gemini Interactions API Flex tier. Each Flex attempt has a 15-minute timeout. Event extraction and
+  Gemini Interactions API Flex tier. Each Gemini attempt has a 15-minute timeout. Event extraction and
   group brief prompts retry after 1, 2, 4, 8, then 16 minutes, repeating the
   16-minute interval without an attempt limit. Each wait is randomly shortened
   by up to 10% to spread retries across jobs. Retries continue only while
@@ -355,7 +361,7 @@ requests to Express on port `3001`.
   startup and checks again every 15 seconds. A saved answer can finish locally.
   If dispatch was recorded but no answer or explicit rejection was saved,
   automatic replay stops to avoid double billing. Finished jobs are retained
-  for 24 hours. The queue is per computer and does not sync through OneDrive. No fallback to standard service. The server build copies the extraction prompt alongside
+  for 24 hours. The queue is per computer and does not sync through OneDrive. Event extraction never falls back to Standard. The server build copies the extraction prompt alongside
   the compiled application.
 
 

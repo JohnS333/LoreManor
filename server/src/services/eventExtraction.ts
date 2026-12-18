@@ -10,7 +10,6 @@ const YOUTUBE_VIDEO_ID_PATTERN = /^[A-Za-z0-9_-]{11}$/
 const EVENT_TIMESTAMP_PATTERN = /^(\d{2,}):([0-5]\d):([0-5]\d)\.(\d{3})$/
 const PROMPT_PATH = fileURLToPath(new URL('../prompts/transcriptToEvents.txt', import.meta.url))
 const GEMINI_MODEL = 'gemini-3.8-flash'
-const GEMINI_SERVICE_TIER = 'flex'
 export type RetryReporter = (retryAt: number | null) => void
 export function retryDelayMs(attempt: number) {
   const ceiling = 60_000 * 2 ** Math.min(attempt - 1, 4)
@@ -295,7 +294,7 @@ const getInteractionText = (payload: unknown): string => {
   return text
 }
 
-export const readGeminiText = async (prompt: string | object[], apiKey: string, log: EventLogger, model = GEMINI_MODEL, thinkingLevel?: 'medium', retry?: RetryReporter): Promise<string> => {
+export const readGeminiText = async (prompt: string | object[], apiKey: string, log: EventLogger, model = GEMINI_MODEL, thinkingLevel?: 'medium', retry?: RetryReporter, tier: 'standard' | 'flex' = 'flex'): Promise<string> => {
   if (currentJob?.answer) return currentJob.answer
   let attempt = currentJob?.attempt ?? 0
   for (;;) {
@@ -312,7 +311,7 @@ export const readGeminiText = async (prompt: string | object[], apiKey: string, 
         body: JSON.stringify({
           model,
           input: prompt,
-          service_tier: GEMINI_SERVICE_TIER,
+          service_tier: tier === 'flex' ? 'flex' : undefined,
           generation_config: thinkingLevel ? { thinking_level: thinkingLevel } : undefined,
           response_format: {
             type: 'text',

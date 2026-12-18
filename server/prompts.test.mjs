@@ -15,7 +15,8 @@ test('jitter spreads retries without exceeding the 16 minute cap', t => {
 test('high demand backs off exponentially and continues retrying at the cap', async t => {
   const minutes = [1, 2, 4, 8, 16, 16, 16]
   const replies = [...minutes.map(() => 503), 200]
-  const mock = t.mock.method(globalThis, 'fetch', async () => {
+  const mock = t.mock.method(globalThis, 'fetch', async (_url, options) => {
+    assert.equal(JSON.parse(options.body).service_tier, 'flex')
     const status = replies.shift()
     return status === 200
       ? Response.json({ status: 'completed', steps: [{ type: 'model_output', content: [{ type: 'text', text: 'done' }] }] })

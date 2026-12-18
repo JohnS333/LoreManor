@@ -204,6 +204,8 @@ export function Shorts({ visible, projectDirectory, events, vods }: Props) {
       <button className="short-new" disabled={!loaded || !!busy} onDragOver={e => e.preventDefault()}
         onDrop={e => drop(e)} onClick={() => create(checked)}>+ New group · drop events here</button>
       {projects.map(p => <button key={p.projectID} className="short-row" aria-pressed={selected === p.projectID}
+        data-stage={p.status !== 'Auto' ? p.status :
+          details[p.projectID]?.current && details[p.projectID]?.briefCount ? 'Ready' : undefined}
         onDragOver={e => e.preventDefault()} onDrop={e => drop(e, p)} onClick={() => select(p.projectID)}>
         {p.projectName}<small>{jobs[p.projectID]?.action === 'download' ? 'Downloading…' : jobs[p.projectID] ? jobs[p.projectID]?.status || 'Generating…' : stage(p, details[p.projectID])} · {p.referencedEvents.length} events</small>
       </button>)}
@@ -252,7 +254,7 @@ export function Shorts({ visible, projectDirectory, events, vods }: Props) {
           <button>Save direction</button>
         </form>
         <h3>Group briefs{info?.current && ` · ${info.briefCount} of 3`}</h3>
-        <p>Send prepared videos, audio, captions and saved direction to Gemini 4 Hydrogen Flex with medium thinking at 2 fps, low resolution. The whole group can yield 0–3 distinct Shorts. Each can combine events into one story with its own payoff.</p>
+        <p>Gemini uses the group name as context and can choose its own story and title. Send prepared videos, audio, captions and saved direction to Gemini 4 Hydrogen Standard with medium thinking at 2 fps, low resolution. The whole group can yield 0–3 distinct Shorts.</p>
         <button className="short-generate" disabled={!complete || !!job} onClick={() => void process('generate')}>{job?.action === 'generate' ? job.status || 'Generating…' : info?.brief ? 'Regenerate group briefs' : 'Generate group briefs'}</button>
         {info?.brief && <>
           {!info.current && <p>{info.briefCount === null

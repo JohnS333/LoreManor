@@ -7,7 +7,7 @@ import { shortOperation } from './src/routes/shorts.ts'
 import { saveCollection } from './src/services/persistence.ts'
 import { eventFilePrefix } from './src/services/downloadedClips.ts'
 
-test('shorts prepare local media, request Hydrogen Flex and preserve prior briefs', async t => {
+test('shorts prepare local media, request Hydrogen Standard and preserve prior briefs', async t => {
   const root = await mkdtemp(path.join(process.cwd(), 'short-test-'))
   t.after(async () => {
     await rm(root, { recursive: true, force: true })
@@ -61,7 +61,9 @@ test('shorts prepare local media, request Hydrogen Flex and preserve prior brief
     const body = JSON.parse(options.body)
     assert.equal(body.model, 'gemini-4-hydrogen')
     assert.equal(body.generation_config.thinking_level, 'medium')
-    assert.equal(body.service_tier, 'flex')
+    assert.equal(Object.hasOwn(body, 'service_tier'), false)
+    assert.ok(body.input[0].text.includes('Event group name (context only): ' + JSON.stringify(project.projectName)))
+    assert.ok(body.input[0].text.endsWith('Creative direction: ' + project.creativeDirection))
     assert.equal(body.input[2].processing.fps, 2)
     assert.equal(body.input[2].resolution, 'low')
     assert.match(body.input[1].text, /Clip 1 of 2 .*2026-12-18T15:04/)
@@ -77,6 +79,9 @@ test('shorts prepare local media, request Hydrogen Flex and preserve prior brief
   assert.equal(result.briefCount, 3)
   assert.equal(result.brief.match(/^# Short /gm).length, 3)
   assert.equal((await call('details')).briefCount, 3)
+  project.projectName = 'Lightning "experiment"'
+  await saveCollection('shortformProjects', root, [project])
+  assert.equal((await call('details')).current, false)
   assert.ok(result.brief.includes(clips[0] + '.mp4, ' + clips[1] + '.mp4'))
   count = 4
   assert.ok((await call('generate')).error)

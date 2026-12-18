@@ -55,6 +55,14 @@
 .shorts .short-row, .shorts .short-new, .shorts textarea { width: 100%; box-sizing: border-box; margin-bottom: 10px; padding: 12px; text-align: left }
 .shorts .short-new { border: 1px dashed var(--wood); color: var(--gold); text-align: center }
 .shorts .short-row[aria-pressed=true], .short-event:has(:checked) { background: var(--wood-tint-hover); border-color: var(--gold) }
+.short-row[data-stage="Ready"] { --stage-color: 117 205 145 }
+.short-row[data-stage="Editing"] { --stage-color: 122 205 255 }
+.short-row[data-stage="Published"] { --stage-color: 48 91 203 }
+.shorts .short-row[data-stage] {
+  border-right-color: rgb(var(--stage-color));
+  background-image: linear-gradient(to left, rgb(var(--stage-color) / 32%), transparent 110px);
+  box-shadow: inset -3px 0 rgb(var(--stage-color)), inset -12px 0 18px -10px rgb(var(--stage-color) / 65%);
+}
 .shorts .short-generate { background: var(--gold); color: var(--night); font-weight: 600 }
 .shorts .short-generate:hover { background: var(--gold-bright) }
 .shorts pre { white-space: pre-wrap; font: inherit; padding: 14px; background: var(--night-soft) }

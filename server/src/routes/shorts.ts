@@ -104,13 +104,13 @@ export async function shortOperation(projectDirectory: string, projectID: string
   }
   const briefPath = path.join(folder, 'EDITBRIEF.md')
   let brief = await exists(briefPath) ? await readFile(briefPath, 'utf8') : ''
-  const signature = createHash('sha256').update(JSON.stringify([ready, dates, project.creativeDirection])).digest('hex')
+  const signature = createHash('sha256').update(JSON.stringify([ready, dates, project.projectName, project.creativeDirection])).digest('hex')
   const marker = '<!-- group ' + signature + ' '
   if (action === 'generate') {
     if (!files.length || files.length !== project.referencedEvents.length) throw new Error('Prepare every referenced video first.')
     const key = await getGeminiApiKey(root)
     if (!key) throw new Error('Configure a Gemini key in Settings.')
-    const result = await generateBrief(key, project.creativeDirection, files, dates)
+    const result = await generateBrief(key, project, files, dates)
     if (brief) {
       const history = path.join(folder, 'history')
       await mkdir(history, { recursive: true })

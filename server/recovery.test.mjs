@@ -24,7 +24,7 @@ test('restart finds waiting, live and interrupted work without resubmitting prom
   saveJob(base)
   recoverJobs()
   const call = (url, options) => fetch('http://127.0.0.1:' + app.address().port + url, options).then(r => r.json())
-  const post = action => call('/shorts/' + action, { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ projectDirectory:root,projectID }) })
+  const post = (action, requestID = crypto.randomUUID()) => call('/shorts/' + action, { method:'POST', headers:{'Content-Type':'application/json','X-Job-ID':requestID}, body:JSON.stringify({ projectDirectory:root,projectID }) })
   assert.equal((await post('generate')).id, base.id)
   assert.equal(readJob(base.id).pid, undefined)
   saveJob({ ...base, retryAt:null, submitted:true })
@@ -41,7 +41,9 @@ test('restart finds waiting, live and interrupted work without resubmitting prom
   saveJob(interrupted)
   recoverJobs()
   assert.match((await call('/prompts/' + interrupted.id)).error, /Download interrupted/)
-  const { id } = await post('download')
+  const requestID = crypto.randomUUID()
+  const { id } = await post('download', requestID)
+  assert.equal(id, requestID)
   const pid = readJob(id).pid
   app.close()
   app = listen()
@@ -54,11 +56,16 @@ test('restart finds waiting, live and interrupted work without resubmitting prom
     return call('/prompts/' + key)
   }
   assert.deepEqual((await completed(id)).ready, ['a'])
+  assert.equal((await post('download', requestID)).id, id)
+  assert.equal(readJob(id).pid, pid)
   await mkdir(path.join(root,'.loremanor'))
   await writeFile(path.join(root,'.loremanor/gemini-api-key'), 'test')
-  const saved = { ...base, id:crypto.randomUUID(), retryAt:null, answer:JSON.stringify({ briefs:[], reason:'saved response' }) }
+  const saved = { ...base, id:crypto.randomUUID(), retryAt:Date.now()-1, answer:JSON.stringify({ briefs:[], reason:'saved response' }) }
   saveJob(saved)
   recoverJobs()
+  const recoveredPID = readJob(saved.id).pid
+  recoverJobs()
+  assert.equal(readJob(saved.id).pid, recoveredPID)
   assert.equal((await completed(saved.id)).brief, 'saved response')
   assert.match(await readFile(path.join(root,'shortformVideos',projectID,'EDITBRIEF.md'),'utf8'), /saved response/)
 })

@@ -101,40 +101,72 @@ export type PendingJob = {
   retryAt: number | null
 }
 
-export async function pendingJobs(projectDirectory: string): Promise<PendingJob[]> {
-  const response = await fetch('/api/prompts?' + new URLSearchParams({ projectDirectory }), { cache: 'no-store' })
+type Reporter = (message: string) => void
+const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
+
+// Validate the entire body before handing it to a consumer. A proxy can
+// return headers successfully and still lose the body during an API restart.
+async function checkedResponse(url: string, options: RequestInit, expectedID?: string) {
+  const response = await fetch(url, { ...options, cache: 'no-store', signal: AbortSignal.timeout(30000) })
+  const data = await response.clone().json()
+  if (response.status === 503 || response.status === 502 || response.status === 504) {
+    throw new Error('Queue temporarily unavailable')
+  }
+  if (!data || typeof data !== 'object') throw new Error('Incomplete API response')
+  if (response.status === 202 && (typeof data.id !== 'string' || !data.id || (expectedID && expectedID !== data.id))) {
+    throw new Error('Invalid job acknowledgement')
+  }
+  return response
+}
+
+export async function readQueue(url: string, report?: Reporter, options: RequestInit = {}, id?: string) {
+  for (;;) {
+    try {
+      return await checkedResponse(url, options, id)
+    } catch {
+      report?.('Reconnecting…')
+      await delay(5000)
+    }
+  }
+}
+
+export async function pendingJobs(projectDirectory: string, report?: Reporter): Promise<PendingJob[]> {
+  const response = await readQueue('/api/prompts?' + new URLSearchParams({ projectDirectory }), report)
   if (!response.ok) throw new Error('Could not check pending work.')
   return response.json()
 }
 
-export function reconnect(job: PendingJob, report?: (message: string) => void) {
+export function reconnect(job: PendingJob, report?: Reporter) {
   return waitForPrompt(Response.json(job, { status: 202 }), report)
 }
 
-export async function waitForPrompt(response: Response, report?: (message: string) => void) {
+export async function waitForPrompt(response: Response, report?: Reporter) {
   while (response.status === 202) {
     const { id, retryAt, attempt } = await response.json()
     const time = retryAt && new Date(retryAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
     const remaining = retryAt - Date.now()
-    if (attempt) report?.(remaining > 0 ? 'High demand · Retry ' + attempt + ' at ' + time : 'Retrying…')
-    await new Promise(resolve => setTimeout(resolve, remaining > 0 ? Math.min(remaining, 30000) : 3000))
-    for (;;) {
-      try {
-        const next = await fetch('/api/prompts/' + encodeURIComponent(id), { cache: 'no-store' })
-        if (next.status >= 500 && !next.headers.get('content-type')?.includes('application/json')) {
-          throw new Error('API restarting')
-        }
-        response = next
-        if (!attempt) report?.('')
-        break
-      } catch {
-        // Reconnect to the same job without submitting another prompt.
-        report?.('Reconnecting…')
-        await new Promise(resolve => setTimeout(resolve, 5000))
-      }
-    }
+    report?.(!attempt ? '' : remaining > 0 ? 'High demand · Retry ' + attempt + ' at ' + time : 'Retrying…')
+    await delay(remaining > 0 ? Math.min(remaining, 30000) : 3000)
+    response = await readQueue('/api/prompts/' + encodeURIComponent(id), report, {}, id)
   }
   return response
+}
+
+export async function startJob(url: string, body: object, report?: Reporter) {
+  // A lost POST acknowledgement must never cause the client to submit again.
+  const id = crypto.randomUUID()
+  let response: Response
+  try {
+    response = await checkedResponse(url, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Job-ID': id },
+      body: JSON.stringify(body),
+    })
+  } catch {
+    report?.('Reconnecting…')
+    await delay(5000)
+    response = await readQueue('/api/prompts/' + id, report, {}, id)
+  }
+  return waitForPrompt(response, report)
 }
 
 export async function fetchVodEvents(
@@ -142,11 +174,7 @@ export async function fetchVodEvents(
   vod: Vod,
   report?: (message: string) => void,
 ): Promise<{ events: FetchVodEventsResponse; transcriptReused: boolean }> {
-  const response = await waitForPrompt(await fetch('/api/events/fetch', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ projectDirectory, vod }),
-  }), report)
+  const response = await startJob('/api/events/fetch', { projectDirectory, vod }, report)
 
   if (!response.ok) {
     const result = await response.json().catch(() => null) as { error?: unknown } | null
@@ -179,11 +207,7 @@ export async function loadDownloadedClipEventIDs(projectDirectory: string): Prom
 }
 
 export async function downloadVodEventClip(projectDirectory: string, eventID: string): Promise<void> {
-  const response = await waitForPrompt(await fetch('/api/clips/download', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ projectDirectory, eventID }),
-  }))
+  const response = await startJob('/api/clips/download', { projectDirectory, eventID })
 
   if (!response.ok) {
     const result = await response.json().catch(() => null) as { error?: unknown } | null

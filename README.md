@@ -173,8 +173,9 @@ flowchart LR
     fetchVods --> fetchVodData
     fetchVodData --> vods
     vods --> vodsJson
-    analyzeVideo & hydrogen -->|Explicit high demand| retryQueue["Server retries every 10 minutes"]
+    analyzeVideo & hydrogen -->|Explicit high demand| retryQueue["Jittered backoff up to 16 minutes"]
     retryQueue -->|Retry status| shorts & extractEvents
+    shorts & extractEvents -->|Reconnect by job ID| retryQueue
     retryQueue <--> jobFiles["Local job records"]
     jobFiles <--> workers["Independent workers"]
     workers --> clipper
@@ -340,11 +341,15 @@ requests to Express on port `3001`.
   browser-stored keys are moved into the selected project's folder. The key is
   not written to server logs. Event extraction uses `gemini-3.8-flash` through the
   Gemini Interactions API Flex tier. Each Flex attempt has a 15-minute timeout. Event extraction and
-  group brief prompts retry every 10 minutes without an attempt limit while
+  group brief prompts retry after 1, 2, 4, 8, then 16 minutes, repeating the
+  16-minute interval without an attempt limit. Each wait is randomly shortened
+  by up to 10% to spread retries across jobs. Retries continue only while
   Gemini explicitly reports high demand (HTTP 429 or 503). Other errors stop
   immediately. The buttons show the scheduled retry time and active retries.
   The server records jobs locally under `%USERPROFILE%\.loremanor\jobs`.
-  Reloading the page reconnects to active jobs. Workers run independently
+  Reloading the page reconnects to active jobs. If a response is empty,
+  truncated, or lost, the dashboard shows Reconnecting and checks the same
+  job ID every five seconds without submitting another prompt. Workers run independently
   of the API, so closing the page or restarting the API does not cancel work
   or billing. After a worker stops, the server recovers queued prompts on
   startup and checks again every 15 seconds. A saved answer can finish locally.

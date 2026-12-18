@@ -1,8 +1,20 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readGeminiText } from './src/services/eventExtraction.ts'
-test('high demand queues repeated 10 minute retries and returns the original result', async t => {
-  const replies = [503, 503, 503, 503, 200]
+import { readGeminiText, retryDelayMs } from './src/services/eventExtraction.ts'
+
+test('jitter spreads retries without exceeding the 16 minute cap', t => {
+  let sample = 0
+  t.mock.method(Math, 'random', () => sample)
+  assert.equal(retryDelayMs(1), 60000)
+  assert.equal(retryDelayMs(10000), 960000)
+  sample = 0.5
+  assert.equal(retryDelayMs(1), 57000)
+  assert.equal(retryDelayMs(10000), 912000)
+})
+
+test('high demand backs off exponentially and continues retrying at the cap', async t => {
+  const minutes = [1, 2, 4, 8, 16, 16, 16]
+  const replies = [...minutes.map(() => 503), 200]
   const mock = t.mock.method(globalThis, 'fetch', async () => {
     const status = replies.shift()
     return status === 200
@@ -15,11 +27,13 @@ test('high demand queues repeated 10 minute retries and returns the original res
     status.retryAt = retryAt
     if (retryAt) status.attempt++
   })
-  for (let i = 1; i <= 4; i++) {
+  for (let i = 1; i <= minutes.length; i++) {
     await new Promise(resolve => setImmediate(resolve))
     assert.equal(status.attempt, i)
-    assert.equal(status.retryAt, Date.now() + 600000)
-    t.mock.timers.tick(599999)
+    const delay = status.retryAt - Date.now()
+    const ceiling = minutes[i - 1] * 60000
+    assert.ok(delay >= ceiling * 0.9 && delay <= ceiling)
+    t.mock.timers.tick(delay - 1)
     assert.equal(mock.mock.callCount(), i)
     t.mock.timers.tick(1)
   }
@@ -52,4 +66,34 @@ test('frontend reports waiting, then retrying, and only polls the original job',
   t.mock.timers.tick(3000)
   assert.deepEqual(await (await result).json(), { done: true })
   assert.deepEqual(poll.mock.calls.map(call => call.arguments[0]), ['/api/prompts/example', '/api/prompts/example'])
+})
+
+test('lost acknowledgement and interrupted responses reconnect without a second POST', async t => {
+  const { startJob } = await import('./../client/src/services/api.ts')
+  const messages = []
+  const replies = [
+    new Response('', { status: 202 }),
+    new Response('{"id":', { status: 202 }),
+    new Response('<html>proxy error</html>', { status: 502 }),
+    new Response('', { status: 200 }),
+    Response.json({ brief: 'finished' }),
+  ]
+  const fetchMock = t.mock.method(globalThis, 'fetch', async () => replies.shift())
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const job = startJob('/api/shorts/generate', { projectID: 'example' }, message => messages.push(message))
+  for (let i = 0; i < 4; i++) {
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(messages[i], 'Reconnecting…')
+    t.mock.timers.tick(5000)
+  }
+  assert.deepEqual(await (await job).json(), { brief: 'finished' })
+  const [first, ...polls] = fetchMock.mock.calls
+  assert.equal(first.arguments[1].method, 'POST')
+  const key = first.arguments[1].headers['X-Job-ID']
+  assert.ok(key)
+  assert.equal(polls.length, 4)
+  for (const poll of polls) {
+    assert.equal(poll.arguments[0], '/api/prompts/' + key)
+    assert.equal(poll.arguments[1].method, undefined)
+  }
 })

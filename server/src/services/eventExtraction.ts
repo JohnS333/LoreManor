@@ -12,7 +12,11 @@ const PROMPT_PATH = fileURLToPath(new URL('../prompts/transcriptToEvents.txt', i
 const GEMINI_MODEL = 'gemini-3.8-flash'
 const GEMINI_SERVICE_TIER = 'flex'
 export type RetryReporter = (retryAt: number | null) => void
-const RETRY_DELAY = 10 * 60_000
+export function retryDelayMs(attempt: number) {
+  const ceiling = 60_000 * 2 ** Math.min(attempt - 1, 4)
+  // Spread retries across the last 10% of each interval, even at the cap.
+  return ceiling - Math.floor(Math.random() * ceiling * 0.1)
+}
 
 function highDemand(status: number, details: string) {
   if (status !== 503 && status !== 429) return false
@@ -293,6 +297,7 @@ const getInteractionText = (payload: unknown): string => {
 
 export const readGeminiText = async (prompt: string | object[], apiKey: string, log: EventLogger, model = GEMINI_MODEL, thinkingLevel?: 'medium', retry?: RetryReporter): Promise<string> => {
   if (currentJob?.answer) return currentJob.answer
+  let attempt = currentJob?.attempt ?? 0
   for (;;) {
     checkpoint({ submitted: true, retryAt: null })
     let response: Response
@@ -336,11 +341,13 @@ export const readGeminiText = async (prompt: string | object[], apiKey: string, 
 
     const details = (await response.text()).slice(0, 1000)
     if (highDemand(response.status, details)) {
-      log('Gemini reported high demand. Retrying in 10 minutes.')
-      const retryAt = Date.now() + RETRY_DELAY
-      checkpoint({ submitted: false, retryAt, attempt: (currentJob?.attempt ?? 0) + 1 })
+      attempt++
+      const delay = retryDelayMs(attempt)
+      const retryAt = Date.now() + delay
+      log(`Gemini reported high demand. Retry ${attempt} in ${Math.ceil(delay / 1000)} seconds.`)
+      checkpoint({ submitted: false, retryAt, attempt })
       retry?.(retryAt)
-      await new Promise(resolve => setTimeout(resolve, RETRY_DELAY))
+      await new Promise(resolve => setTimeout(resolve, delay))
       retry?.(null)
       continue
     }

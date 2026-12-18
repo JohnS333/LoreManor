@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type DragEvent } from 'react'
 import type { LoreEvent, ShortDetails, ShortformProject as Project, Vod } from '../../shared/types/api'
-import { pendingJobs, reconnect, savePersistenceCollection, waitForPrompt } from './services/api'
+import { pendingJobs, reconnect, savePersistenceCollection, readQueue, startJob } from './services/api'
 import './Shorts.css'
 import { getEventDurationLabel } from './eventDuration'
 
@@ -35,25 +35,28 @@ export function Shorts({ visible, projectDirectory, events, vods }: Props) {
   const eligible = events.filter(e => e.shortsViable === true)
 
   const request = useCallback(async (projectID: string, action = 'details', eventID?: string, report?: (message: string) => void) => {
-    return json<ShortDetails>(await waitForPrompt(await fetch('/api/shorts/' + action, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ projectDirectory, projectID, eventID }),
-    }), report))
+    const body = { projectDirectory, projectID, eventID }
+    const url = '/api/shorts/' + action
+    if (action !== 'details') return json<ShortDetails>(await startJob(url, body, report))
+    return json<ShortDetails>(await readQueue(url, report, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    }))
   }, [projectDirectory])
 
   useEffect(() => {
     let cancelled = false
     if (!projectDirectory) return
     async function load() {
-      const list = await json<Project[]>(await fetch('/api/persistence/shortformProjects?' + new URLSearchParams({ projectDirectory })))
-      const pending = await pendingJobs(projectDirectory)
+      const report = (message: string) => { if (!cancelled) setBusy(message) }
+      const list = await json<Project[]>(await readQueue('/api/persistence/shortformProjects?' + new URLSearchParams({ projectDirectory }), report))
+      const pending = await pendingJobs(projectDirectory, report)
       if (cancelled) return
       setProjects(list)
       select(pending.find(item => item.projectID)?.projectID || list[0]?.projectID || '')
       setLoaded(true)
       for (const p of list) {
         if (cancelled) return
-        const detail = await request(p.projectID)
+        const detail = await request(p.projectID, 'details', undefined, report)
         if (cancelled) return
         setDetails(prev => ({ ...prev, [p.projectID]: detail }))
         const item = pending.find(j => j.projectID === p.projectID)

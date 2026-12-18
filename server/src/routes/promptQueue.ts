@@ -34,11 +34,22 @@ function resume(job: Job) {
   job.pid = child.pid
   saveJob(job)
   child.on('error', () => finish(job, 500, { error: 'Unable to start job worker.' }))
+  child.on('exit', (code, signal) => {
+    if (code !== 0) console.warn('Worker exited unexpectedly', { job: job.id, pid: child.pid, code, signal })
+  })
   child.unref()
 }
 
 export function recoverJobs() {
-  for (const job of activeJobs()) resume(job)
+  try {
+    for (const job of activeJobs()) {
+      try { resume(job) }
+      catch (error) { console.error('Could not recover job', job.id, error) }
+    }
+  } catch (error) {
+    // Leave the server running and retry on the next recovery scan.
+    console.error('Could not scan job queue', error)
+  }
 }
 
 function summary({ id, action, eventID, projectID, vod, retryAt, attempt }: Job) {
@@ -47,6 +58,23 @@ function summary({ id, action, eventID, projectID, vod, retryAt, attempt }: Job)
 
 export async function enqueue(work: Work, res: Response) {
   const projectDirectory = await validateProjectDirectory(work.projectDirectory)
+  const requestedID = res.req.get('X-Job-ID')
+  if (requestedID && !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(requestedID)) {
+    res.status(400).json({ error: 'Invalid job ID.' })
+    return
+  }
+  if (requestedID) {
+    try {
+      const original = readJob(requestedID)
+      if (original.projectDirectory !== projectDirectory || original.action !== work.action ||
+          original.projectID !== work.projectID || original.eventID !== work.eventID || original.vod?.videoID !== work.vod?.videoID) {
+        res.status(409).json({ error: 'Job ID already in use.' })
+      } else res.status(202).json(summary(original))
+      return
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    }
+  }
   const existing = activeJobs().find(j => j.projectDirectory.toLowerCase() === projectDirectory.toLowerCase() &&
     (work.projectID ? j.projectID === work.projectID : !j.projectID && j.action === work.action && j.eventID === work.eventID))
   if (existing) {
@@ -55,7 +83,7 @@ export async function enqueue(work: Work, res: Response) {
     } else res.status(202).json(summary(existing))
     return
   }
-  const job: Job = { ...work, projectDirectory, id: randomUUID(), retryAt: null, attempt: 0 }
+  const job: Job = { ...work, projectDirectory, id: requestedID || randomUUID(), retryAt: null, attempt: 0 }
   saveJob(job)
   resume(job)
   res.status(202).json(summary(job))
@@ -71,7 +99,11 @@ promptRouter.get('/prompts', async (req, res) => {
 promptRouter.get('/prompts/:id', (req, res) => {
   res.set('Cache-Control', 'no-store')
   let job: Job
-  try { job = readJob(req.params.id) } catch {
+  try { job = readJob(req.params.id) } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+      res.status(503).json({ error: 'Job status temporarily unavailable.' })
+      return
+    }
     res.status(404).json({ error: 'Job not found. Refresh the project to check saved results.' })
     return
   }

@@ -23,7 +23,10 @@ alongside one another. Never pitch alternate hooks, crops or edits of the same c
 context sparingly. Merge overlapping stories, omit weak footage, and prefer one strong story when
 the group supports only one. Return zero with a reason if nothing works. Use only supplied filenames.
 Each standalone Markdown brief must include title, premise, viewer, reason, exact first two seconds
-(see/hear/read), final payoff, target runtime (usually 25-45s), 9:16, essential and flexible beats.
+(see/hear/read), final payoff, target runtime (usually 30-50s, but allow longer when the story warrants),
+9:16, essential and flexible beats. Runtime is for the proposed timeline before CapCut removes dead spaces;
+expect the final cut to be about 80-90% of that length. Do not force a brief under 1m30s when a longer
+proposed edit is needed for the story.
 Include a timed cut table: actual source filename and local IN-OUT, output IN-OUT (HH:MM:SS.mmm),
 crop protecting HUD/action, audio, verbatim speech vs proposed overlays, purpose. Check duration math,
 describe speeds, overlaps and transitions. Mark rough trims with audio/motion anchors given 2 fps.

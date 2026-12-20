@@ -145,7 +145,9 @@ export async function waitForPrompt(response: Response, report?: Reporter) {
     const { id, retryAt, attempt } = await response.json()
     const time = retryAt && new Date(retryAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
     const remaining = retryAt - Date.now()
-    report?.(!attempt ? '' : remaining > 0 ? 'High demand · Retry ' + attempt + ' at ' + time : 'Retrying…')
+    report?.(!attempt ? '' : remaining > 0
+      ? 'High demand · Retry ' + attempt + ' at ' + time + (attempt >= 10 ? ' · Standard next' : '')
+      : 'Retrying…')
     await delay(remaining > 0 ? Math.min(remaining, 30000) : 3000)
     response = await readQueue('/api/prompts/' + encodeURIComponent(id), report, {}, id)
   }

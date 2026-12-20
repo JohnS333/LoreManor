@@ -294,11 +294,19 @@ const getInteractionText = (payload: unknown): string => {
   return text
 }
 
-export const readGeminiText = async (prompt: string | object[], apiKey: string, log: EventLogger, model = GEMINI_MODEL, thinkingLevel?: 'medium', retry?: RetryReporter, tier: 'standard' | 'flex' = 'flex'): Promise<string> => {
+export const readGeminiText = async (prompt: string | object[], apiKey: string, log: EventLogger, model = GEMINI_MODEL, thinkingLevel?: 'medium' | 'high', retry?: RetryReporter, tier: 'standard' | 'flex' = 'flex'): Promise<string> => {
   if (currentJob?.answer) return currentJob.answer
   let attempt = currentJob?.attempt ?? 0
+  let standardFallbackLogged = false
   for (;;) {
     checkpoint({ submitted: true, retryAt: null })
+    const requestTier = tier === 'flex' && attempt >= 10
+      ? 'standard'
+      : tier
+    if (requestTier === 'standard' && tier === 'flex' && !standardFallbackLogged) {
+      log(`Gemini request switched from Flex to Standard after retry ${attempt}.`)
+      standardFallbackLogged = true
+    }
     let response: Response
     try {
       response = await fetch('https://generativelanguage.googleapis.com/v1beta/interactions', {
@@ -311,7 +319,7 @@ export const readGeminiText = async (prompt: string | object[], apiKey: string, 
         body: JSON.stringify({
           model,
           input: prompt,
-          service_tier: tier === 'flex' ? 'flex' : undefined,
+          service_tier: requestTier === 'flex' ? 'flex' : undefined,
           generation_config: thinkingLevel ? { thinking_level: thinkingLevel } : undefined,
           response_format: {
             type: 'text',

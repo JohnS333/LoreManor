@@ -77,7 +77,7 @@ export async function generateBrief(key: string, project: Pick<ShortformProject,
         { type: 'video', uri: remote.uri, mime_type: mime, resolution: 'low',
           processing: { type: 'static', fps: 2, content_layers: ['frames', 'audio'] } })
     }
-    const raw = await readGeminiText(input, key, console.info, 'gemini-4-hydrogen', 'medium', retry, 'standard')
+    const raw = await readGeminiText(input, key, console.info, 'gemini-4-hydrogen', 'high', retry, 'flex')
     const { briefs, reason } = JSON.parse(raw)
     if (!Array.isArray(briefs) || briefs.length > 3) throw new Error('Expected 0–3 briefs for the entire group.')
     if (!briefs.length) {

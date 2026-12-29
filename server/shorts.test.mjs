@@ -8,7 +8,7 @@ import { shortOperation } from './src/routes/shorts.ts'
 import { saveCollection } from './src/services/persistence.ts'
 import { eventFilePrefix } from './src/services/downloadedClips.ts'
 
-test('shorts prepare local media, request Hydrogen Standard and preserve prior briefs', async t => {
+test('shorts prepare local media, request Hydrogen Flex and preserve prior briefs', async t => {
   const root = await mkdtemp(path.join(process.cwd(), 'short-test-'))
   t.after(async () => {
     await rm(root, { recursive: true, force: true })
@@ -61,14 +61,18 @@ test('shorts prepare local media, request Hydrogen Standard and preserve prior b
     if (options.method === 'DELETE') return new Response('')
     const body = JSON.parse(options.body)
     assert.equal(body.model, 'gemini-4-hydrogen')
-    assert.equal(body.generation_config.thinking_level, 'medium')
-    assert.equal(Object.hasOwn(body, 'service_tier'), false)
+    assert.equal(body.generation_config.thinking_level, 'high')
+    assert.equal(body.service_tier, 'flex')
     assert.ok(body.input[0].text.includes('Event group name (context only): ' + JSON.stringify(project.projectName)))
     assert.ok(body.input[0].text.endsWith('Creative direction: ' + project.creativeDirection))
+    assert.match(body.input[0].text, /yt-dlp/)
+    assert.match(body.input[0].text, /Creator Mic \/ VO/)
     assert.equal(body.input[2].processing.fps, 2)
     assert.equal(body.input[2].resolution, 'low')
     assert.match(body.input[1].text, /Clip 1 of 2 .*2026-12-18T15:04/)
+    assert.match(body.input[1].text, /Source VOD: unavailable/)
     assert.match(body.input[3].text, /Clip 2 of 2 .*2026-12-18T16:00/)
+    assert.match(body.input[3].text, /Source VOD: unavailable/)
     const files = clips.map(name => name + '.mp4')
     const briefs = Array.from({ length: count }, (_, i) => ({
       title: 'Story ' + i, files, markdown: 'Cut list ' + i,
@@ -118,4 +122,88 @@ test('shorts prepare local media, request Hydrogen Standard and preserve prior b
   assert.deepEqual(await readFile(path.join(root, 'events.json')), eventsBefore)
   assert.equal(await readFile(path.join(folder, clips[0] + '.mp4'), 'utf8'), 'video')
   assert.match(await readFile(path.join(folder, 'EDITBRIEF.md'), 'utf8'), /No payoff/)
+})
+
+test('shorts pass source VOD URL, title, and clip VOD offsets into Gemini brief context', async t => {
+  const root = await mkdtemp(path.join(process.cwd(), 'short-vod-test-'))
+  t.after(async () => {
+    await rm(root, { recursive: true, force: true })
+  })
+  const projectID = crypto.randomUUID().slice(0, 8)
+  const vodId = 'Ss-5CLntGlc'
+  const vodUrl = 'https://www.youtube.com/watch?v=' + vodId
+  await saveCollection('vods', root, [{
+    videoID: vodId,
+    videoURL: vodUrl,
+    datetime: '2025-11-02T21:00:00.000Z',
+    vodTitle: 'Making a Minecraft One Piece Server LIVE',
+    thumbnailURL: 'https://i.ytimg.com/vi/Ss-5CLntGlc/hqdefault.jpg',
+    extractedEvents: true,
+  }])
+  await saveCollection('events', root, [
+    {
+      eventID: 'Ss-5CLntGlc_0022',
+      sourceType: 'VOD',
+      vodId,
+      datetime: '2025-11-02T23:38:54.840Z',
+      starttime: '02:38:54.840',
+      endtime: '02:40:25.000',
+      description: 'Crashed the server pasting a ship',
+      shortsViable: true,
+      allocatedTracks: [],
+      projectAllocations: [],
+    },
+    {
+      eventID: 'FallbackVod_0001',
+      sourceType: 'VOD',
+      vodId: 'AbCdEf12345',
+      datetime: '2025-11-03T01:00:00.000Z',
+      starttime: '00:10:00.000',
+      endtime: '00:11:30.000',
+      description: 'VOD missing from vods.json falls back to canonical YouTube URL',
+      shortsViable: true,
+      allocatedTracks: [],
+      projectAllocations: [],
+    },
+  ])
+  await saveCollection('shortformProjects', root, [{
+    projectID,
+    projectName: 'Server Crash Test',
+    referencedEvents: ['Ss-5CLntGlc_0022', 'FallbackVod_0001'],
+    creativeDirection: '',
+    status: 'Auto',
+  }])
+  await mkdir(path.join(root, 'downloaded-clips'))
+  await mkdir(path.join(root, '.loremanor'))
+  await writeFile(path.join(root, '.loremanor/gemini-api-key'), 'mock')
+  for (const id of ['Ss-5CLntGlc_0022', 'FallbackVod_0001']) {
+    const cache = path.join(root, 'downloaded-clips', eventFilePrefix(id))
+    await writeFile(cache + '.mp4', 'video')
+    await writeFile(cache + '.vtt', 'WEBVTT')
+  }
+  await shortOperation(root, projectID, 'download')
+  let capturedInput
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    if (url.includes('/upload/')) return new Response('', { headers: { 'x-goog-upload-url': 'mock' } })
+    if (url === 'mock') return Response.json({ file: { name: 'files/test', state: 'ACTIVE', uri: 'test' } })
+    if (options.method === 'DELETE') return new Response('')
+    const body = JSON.parse(options.body)
+    capturedInput = body.input
+    const files = [body.input[1].text.split('\n')[2], body.input[3].text.split('\n')[2]]
+    return Response.json({
+      status: 'completed',
+      steps: [{ type: 'model_output', content: [{ type: 'text', text: JSON.stringify({
+        briefs: [{ title: 'Combined Crash Story', files, markdown: 'Combined brief' }],
+        reason: '',
+      }) }] }],
+    })
+  })
+  const result = await shortOperation(root, projectID, 'generate')
+  assert.equal(result.current, true)
+  assert.equal(result.briefCount, 1)
+  assert.ok(capturedInput[1].text.includes('Source VOD: ' + vodUrl))
+  assert.ok(capturedInput[1].text.includes('VOD title: "Making a Minecraft One Piece Server LIVE"'))
+  assert.ok(capturedInput[1].text.includes('Clip VOD window: 02:38:54.840 - 02:40:25.000'))
+  assert.ok(capturedInput[3].text.includes('Source VOD: https://www.youtube.com/watch?v=AbCdEf12345'))
+  assert.ok(capturedInput[3].text.includes('Clip VOD window: 00:10:00.000 - 00:11:30.000'))
 })

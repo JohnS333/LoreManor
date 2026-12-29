@@ -8,7 +8,9 @@ import { loadCollection, validateProjectDirectory } from '../services/persistenc
 import { clearPartialClip, downloadVodEventClip, eventFilePrefix, shortClipPrefix } from '../services/downloadedClips.js'
 import { localPath } from '../services/oneDrive.js'
 import { getGeminiApiKey } from '../services/geminiApiKey.js'
-import { generateBrief } from '../services/shortBrief.js'
+import { generateBrief, type ShortClipContext } from '../services/shortBrief.js'
+
+const VOD_ID_PATTERN = /^[A-Za-z0-9_-]{11}$/
 
 export const shortsRouter = Router()
 
@@ -72,11 +74,16 @@ export async function shortOperation(projectDirectory: string, projectID: string
   const project = projects.find(p => p.projectID === projectID)
   if (!project) throw new Error('Short not found.')
   const folder = path.join(root, 'shortformVideos', project.projectID)
-  const events = (await loadCollection('events', root))
+  const [allEvents, vods] = await Promise.all([
+    loadCollection('events', root),
+    loadCollection('vods', root),
+  ])
+  const vodsById = new Map(vods.map(vod => [vod.videoID, vod]))
+  const events = allEvents
     .filter(e => project.referencedEvents.includes(e.eventID))
     .sort((a,b) => (a.datetime ? Date.parse(a.datetime) : Infinity) - (b.datetime ? Date.parse(b.datetime) : Infinity))
   const ready: string[] = []
-  const files: string[] = []
+  const clips: ShortClipContext[] = []
   const dates: string[] = []
   for (const event of events) {
     const id = event.eventID
@@ -122,8 +129,19 @@ export async function shortOperation(projectDirectory: string, projectID: string
       }
     }
     if (await exists(file) && (!vod || await exists(vtt))) {
-      dates.push(event.datetime || 'unknown')
-      files.push(file)
+      const sourceVod = event.vodId ? vodsById.get(event.vodId) : undefined
+      const vodUrl = sourceVod?.videoURL ||
+        (event.vodId && VOD_ID_PATTERN.test(event.vodId) ? 'https://www.youtube.com/watch?v=' + event.vodId : undefined)
+      const date = event.datetime || 'unknown'
+      dates.push(date)
+      clips.push({
+        file,
+        date,
+        vodUrl,
+        vodTitle: sourceVod?.vodTitle || undefined,
+        vodStart: event.starttime || undefined,
+        vodEnd: event.endtime || undefined,
+      })
       ready.push(id)
     }
   }
@@ -134,10 +152,10 @@ export async function shortOperation(projectDirectory: string, projectID: string
   const legacySignature = createHash('sha256').update(JSON.stringify([ready, dates, project.creativeDirection])).digest('hex')
   const marker = '<!-- group ' + signature + ' '
   if (action === 'generate') {
-    if (!files.length || files.length !== project.referencedEvents.length) throw new Error('Prepare every referenced video first.')
+    if (!clips.length || clips.length !== project.referencedEvents.length) throw new Error('Prepare every referenced video first.')
     const key = await getGeminiApiKey(root)
     if (!key) throw new Error('Configure a Gemini key in Settings.')
-    const result = await generateBrief(key, project, files, dates)
+    const result = await generateBrief(key, project, clips)
     if (brief) {
       const history = path.join(folder, 'history')
       await mkdir(history, { recursive: true })

@@ -316,9 +316,11 @@ requests to Express on port `3001`.
   overrides this default, and **Clear** persists an empty selection.
 - Sync the same OneDrive folders on each PC. The server resolves `OneDrive\` using
   the Windows OneDrive environment variable (falling back to OneDriveConsumer or
-  OneDriveCommercial). Legacy drive-root and user-profile OneDrive paths resolve
-  on read and become portable on the next events save. Files outside OneDrive
-  are not copied or synced.
+  OneDriveCommercial). Absolute paths under a configured OneDrive root resolve
+  against that matching root, even when another OneDrive environment variable
+  has priority. Legacy drive-root and user-profile OneDrive paths resolve on
+  read and become portable on the next events save. Files outside OneDrive are
+  not copied or synced.
 - Domain data is persisted through `PUT /api/persistence/:collection`. Supported
   collections map to `channels.json`, `vods.json`, `events.json`,
   `allocation-tracks.json`, `videoprojects.json`, and `shortformProjects.json` in the active project directory.
